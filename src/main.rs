@@ -395,6 +395,145 @@ fn capture_offscreen(path: &str) -> i32 {
     0
 }
 
+/// Captures de la bande-annonce (`--features capture`) : `VIGIE_CAPTURE=x.png VIGIE_SEQ=dossier` rejoue
+/// un scénario de pointeur dans le rendu **sans fenêtre** et écrit chaque image différente de la
+/// précédente (`NNNN.png`) avec son horodatage (`seq.json`). Temps réel : les toasts et les mesures
+/// suivent l'horloge. `VIGIE_SEQ_EVENTS="400:move 180 940;560:down;620:up"` (pixels de l'image),
+/// `VIGIE_SEQ_MS` = durée. Aucune souris Windows : les événements sont posés dans egui.
+#[cfg(feature = "capture")]
+fn capture_sequence(dir: &str) -> i32 {
+    unsafe {
+        use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let (w, h) = std::env::var("VIGIE_SIZE")
+        .ok()
+        .and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))))
+        .unwrap_or((1280, 800));
+    let ppp: f32 = std::env::var("VIGIE_PPP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let duree: u64 = std::env::var("VIGIE_SEQ_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
+    let script: Vec<(u64, String)> = std::env::var("VIGIE_SEQ_EVENTS")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|e| e.trim().split_once(':').and_then(|(t, c)| Some((t.trim().parse().ok()?, c.trim().to_string()))))
+        .collect();
+    let _ = std::fs::create_dir_all(dir);
+    let ctx = egui::Context::default();
+    ctx.set_zoom_factor(ppp);
+    let settings = app::Settings::load();
+    init_langue(&settings.langue);
+    let mut app = app::App::new(&ctx, settings);
+    let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+    let mut px32: Vec<u32> = vec![0; w * h];
+    let mut avant: Vec<u32> = Vec::new();
+    // l'encodage PNG ne retarde pas le rendu : deux threads d'écriture
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u32>)>(256);
+    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    let ecrivains: Vec<_> = (0..2)
+        .map(|_| {
+            let (rx, dir) = (rx.clone(), dir.to_string());
+            std::thread::spawn(move || {
+                loop {
+                    let Ok((i, px)) = ({ rx.lock().unwrap().recv() }) else { break };
+                    let px: &[[u8; 4]] = bytemuck::cast_slice(&px);
+                    let rgba: Vec<u8> = px.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+                    let _ = image::save_buffer(format!("{dir}/{i:04}.png"), &rgba, w as u32, h as u32, image::ColorType::Rgba8);
+                }
+            })
+        })
+        .collect();
+    let depart = Instant::now();
+    let mut t0: Option<Instant> = None;
+    let (mut suivant, mut images, mut faits, mut pire) = (0usize, Vec::new(), Vec::new(), 0u128);
+    // temps passé par étape (ms cumulées) : interface, maillage, fond, rendu, comparaison et copie
+    let (mut etapes, mut n_images) = ([0f64; 5], 0u32);
+    let mut pos = egui::pos2(-100.0, -100.0);
+    loop {
+        let debut = Instant::now();
+        let t = t0.map(|t| t.elapsed().as_millis() as u64);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32 / ppp, h as f32 / ppp))),
+            time: Some(depart.elapsed().as_secs_f64()),
+            focused: true,
+            ..Default::default()
+        };
+        // un événement par image au plus (appui et relâchement jamais dans la même image)
+        if let (Some(t), Some((quand, quoi))) = (t, script.get(suivant)) {
+            if *quand <= t {
+                suivant += 1;
+                let mut m = quoi.split_whitespace();
+                let bouton = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                match m.next() {
+                    Some("move") => {
+                        let x: f32 = m.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                        let y: f32 = m.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                        pos = egui::pos2(x / ppp, y / ppp);
+                        raw.events.push(egui::Event::PointerMoved(pos));
+                        faits.push(serde_json::json!({"t": t, "type": "move", "to": [x, y]}));
+                    }
+                    Some("down") => {
+                        raw.events.push(bouton(true));
+                        faits.push(serde_json::json!({"t": t, "type": "click", "at": [pos.x * ppp, pos.y * ppp]}));
+                    }
+                    Some("up") => raw.events.push(bouton(false)),
+                    _ => {}
+                }
+            }
+        }
+        let out = ctx.run_ui(raw, |ui| {
+            app.debut_image(ui.ctx());
+            app.tick();
+            app.draw(ui);
+            app.apply_actions();
+        });
+        let e1 = debut.elapsed().as_secs_f64();
+        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let e2 = debut.elapsed().as_secs_f64();
+        app.hab.composer(&ctx, &mut px32, w, h);
+        let e3 = debut.elapsed().as_secs_f64();
+        {
+            let px: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut px32);
+            let mut target = BufferMutRef::new(px, w, h);
+            renderer.render(&mut target, &prims, &out.textures_delta, out.pixels_per_point);
+        }
+        let e4 = debut.elapsed().as_secs_f64();
+        match t {
+            None => {
+                let fond_pret = app.hab.fond_actif().source.est_uni() || app.hab.calques().is_some();
+                if (app.hist.cpu.0.len() >= 112 && !app.rows_dirty && fond_pret) || depart.elapsed() > Duration::from_secs(20) {
+                    t0 = Some(Instant::now());
+                }
+            }
+            Some(t) => {
+                pire = pire.max(debut.elapsed().as_millis());
+                if px32 != avant {
+                    avant.clone_from(&px32);
+                    let _ = tx.send((images.len(), px32.clone()));
+                    images.push(serde_json::json!({"t": if images.is_empty() { 0 } else { t }, "f": format!("{:04}.png", images.len())}));
+                }
+                let e5 = debut.elapsed().as_secs_f64();
+                for (s, d) in etapes.iter_mut().zip([e1, e2 - e1, e3 - e2, e4 - e3, e5 - e4]) {
+                    *s += d * 1000.0;
+                }
+                n_images += 1;
+                if t > duree {
+                    break;
+                }
+            }
+        }
+        // pas de cadence fixe : l'image suivante part aussitôt (≤ 34 ms entre deux images animées)
+        std::thread::sleep(Duration::from_millis(if t.is_some() { 1 } else { 30 }));
+    }
+    drop(tx);
+    for e in ecrivains {
+        let _ = e.join();
+    }
+    let toast = app.last_toast();
+    let j = serde_json::json!({"size": [w, h], "ppp": ppp, "frames": images, "events": faits, "pire_image_ms": pire as u64, "toast": toast, "ms_par_image": etapes.map(|s| (s / n_images.max(1) as f64 * 10.0).round() / 10.0)});
+    let _ = std::fs::write(format!("{dir}/seq.json"), serde_json::to_string_pretty(&j).unwrap_or_default());
+    0
+}
+
 /// Langue de l'interface. Jamais appelé par les commandes (`--avant-jeu`, `--etat-dev`…) :
 /// leur sortie reste en français, les autres applis la lisent.
 fn init_langue(choix: &str) {
@@ -475,6 +614,10 @@ fn main() {
     // relancée en admin : l'instance non élevée est en train de se fermer
     let after_elevate = args.iter().any(|a| a == "--after-elevate");
     if let Ok(path) = std::env::var("VIGIE_CAPTURE") {
+        #[cfg(feature = "capture")]
+        if let Ok(dir) = std::env::var("VIGIE_SEQ") {
+            std::process::exit(capture_sequence(&dir));
+        }
         std::process::exit(capture_offscreen(&path));
     }
     // Instance unique (socle : mutex + tube nommé) : une 2e instance ramène la fenêtre.

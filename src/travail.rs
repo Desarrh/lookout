@@ -68,6 +68,16 @@ pub struct Fini {
 
 fn tuer(cibles: &[Cible], errs: &mut Vec<String>) -> (usize, u64) {
     let (mut n, mut b) = (0, 0u64);
+    // captures de la démo : aucun vrai processus, les lignes inventées disparaissent des mesures
+    #[cfg(feature = "capture")]
+    if crate::demo::enabled() {
+        for c in cibles {
+            crate::demo::retirer(c.key.pid);
+            n += 1;
+            b += c.mem;
+        }
+        return (n, b);
+    }
     for c in cibles {
         match sys::kill(c.key.pid, c.key.ctime) {
             Ok(()) => {
@@ -86,6 +96,9 @@ pub fn chasser(liste: &[Chasse]) -> (usize, u64, Vec<String>, Vec<Rec>) {
     let (mut n, mut freed, mut errs, mut recs) = (0, 0u64, Vec::new(), Vec::new());
     for c in liste {
         let res: Result<u64, String> = match &c.remede {
+            // captures de la démo : ni WSL ni Docker réels
+            #[cfg(feature = "capture")]
+            r if crate::demo::enabled() && !matches!(r, Remede::Tuer(_)) => Err(String::new()),
             Remede::Tuer(cibles) => {
                 let (k, b) = tuer(cibles, &mut errs);
                 if k > 0 { Ok(b) } else { Err(String::new()) }

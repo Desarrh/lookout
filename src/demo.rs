@@ -42,6 +42,19 @@ const ROWS: &[Row] = &[
     (9300, 0, "dotnet.exe", r"D:\Tools\dotnet\dotnet.exe", r"dotnet watch run --project D:\Projects\budget-api", "", &[5080], 410, 0.0, 6100.0, false),
 ];
 
+/// Captures (`--features capture`) : lignes inventées « chassées » par le nettoyage de la démo.
+/// Rien de réel n'est touché : elles disparaissent seulement des mesures suivantes.
+#[cfg(feature = "capture")]
+static CHASSES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+#[cfg(feature = "capture")]
+static A_REFAIRE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "capture")]
+pub fn retirer(pid: u32) {
+    CHASSES.lock().unwrap().push(pid);
+    A_REFAIRE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn noise(i: u64, t: u64) -> f32 {
     let mut h = (i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.wrapping_mul(0xBF58_476D_1CE4_E5B9)).wrapping_add(t);
     h ^= h >> 29;
@@ -52,12 +65,25 @@ fn noise(i: u64, t: u64) -> f32 {
 fn snapshot(t: u64) -> Snapshot {
     let session = crate::sys::current_session();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    // capture : dates de création figées au 1er appel, sinon les clés (pid, création) changent à
+    // chaque seconde et la confirmation « Nettoyer ? » ne retrouve plus ses fantômes
+    #[cfg(feature = "capture")]
+    let now = {
+        static T0: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        *T0.get_or_init(|| now)
+    };
     let ft = |age: i64| (now - age + 11_644_473_600) * 10_000_000;
     let ctime = |pid: u32| ft(30_000 - pid as i64);
     let s = |x: &str| (!x.is_empty()).then(|| Arc::from(x));
+    #[cfg(feature = "capture")]
+    let chasses = CHASSES.lock().unwrap().clone();
+    #[cfg(not(feature = "capture"))]
+    let chasses: Vec<u32> = Vec::new();
+    let liberes: u64 = ROWS.iter().filter(|r| chasses.contains(&r.0)).map(|r| r.7 * MB).sum();
     let procs: Vec<Proc> = ROWS
         .iter()
         .enumerate()
+        .filter(|(_, r)| !chasses.contains(&r.0))
         .map(|(i, &(pid, ppid, name, path, cmd, win, ports, mb, cpu, idle, sys0))| {
             let wave = 0.6 + 0.8 * noise(i as u64, t);
             let mem = mb * MB + (noise(i as u64 + 99, t / 8) * mb as f32 * 0.03) as u64 * MB / 10;
@@ -93,7 +119,7 @@ fn snapshot(t: u64) -> Snapshot {
     let phase = t as f32 / 9.0;
     let cpu = 22.0 + 9.0 * phase.sin() + 6.0 * noise(1, t);
     let mem_total = 32 * GB;
-    let mem_used = 15 * GB + (GB as f32 * (0.6 + 0.4 * (phase / 3.0).sin())) as u64;
+    let mem_used = 15 * GB + (GB as f32 * (0.6 + 0.4 * (phase / 3.0).sin())) as u64 - liberes;
     let totals = Totals {
         cpu,
         mem_used,
@@ -119,6 +145,15 @@ pub fn spawn(out: impl Fn(Arc<Snapshot>) + Send + 'static) {
         for t in 0.. {
             out(Arc::new(snapshot(t)));
             if t >= 110 {
+                // capture : une ligne chassée ⇒ mesure immédiate (comme `sample_now` sur la vraie mesure)
+                #[cfg(feature = "capture")]
+                for _ in 0..15 {
+                    if A_REFAIRE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                #[cfg(not(feature = "capture"))]
                 std::thread::sleep(Duration::from_millis(300));
             }
         }

@@ -9,6 +9,10 @@ license = "GPL-3.0-or-later"
 name = "Lookout"
 path = "src/main.rs"
 
+[features]
+# Captures de la bande-annonce : suite d'images du rendu sans fenêtre (VIGIE_SEQ). Absent de l'exe distribué.
+capture = []
+
 [dependencies]
 egui = "0.37.0"
 egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard", "links"] }
