@@ -105,6 +105,12 @@ impl Project {
     }
 }
 
+/// Même dossier ? Casse, `/` ou `\` et `\` final ignorés.
+pub fn meme_dossier(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    !n(a).is_empty() && n(a) == n(b)
+}
+
 /// `C:\Dev\x\…` (dans un chemin ou une ligne de commande) → (« x », « C:\Dev\x »).
 pub fn project_of(text: &str, root: &str) -> Option<(String, String)> {
     // ASCII seulement : la position trouvée dans `low` doit rester valable dans `text`
@@ -384,6 +390,43 @@ mod sieste_tests {
         app.actions.push(Action::WakeProject(dir));
         app.apply_actions();
         assert!(!suspended(pid), "node devrait être réveillé");
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(js);
+    }
+
+    #[test]
+    fn meme_dossier() {
+        use super::meme_dossier as m;
+        assert!(m(r"C:\Dev\vigie", "c:/dev/Vigie/"));
+        assert!(m(r"C:\Dev\vigie\", r"C:\DEV\vigie"));
+        assert!(!m(r"C:\Dev\vigie", r"C:\Dev\vigie2"));
+        assert!(!m("", ""));
+    }
+
+    /// `--pause-projet` / `--reveil-projet` sur un node jetable : mêmes effets que l'interface, et
+    /// un dossier inconnu renvoie 2 sans rien toucher.
+    #[test]
+    fn commandes_pause_et_reveil_de_projet() {
+        let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
+        let data = std::env::temp_dir().join("vigie-test-data");
+        let _ = std::fs::create_dir_all(&data);
+        unsafe { std::env::set_var("VIGIE_DATA_DIR", &data) };
+        let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp-pause-cli.js");
+        std::fs::write(&js, "setInterval(()=>{},1e6)").unwrap();
+        let mut child = std::process::Command::new("node").arg(&js).spawn().unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let suspended = |pid: u32| crate::sys::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == pid).map(|r| r.suspended).unwrap_or(false);
+        let projet = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(crate::commande_projet(false, r"C:\Dev\n-existe-pas"), 2);
+        assert_eq!(crate::commande_projet(true, ""), 2);
+        assert_eq!(crate::commande_projet(true, r"C:\Windows"), 2, "un dossier hors de C:\\Dev n'est pas un projet");
+        assert!(!suspended(pid), "rien touché par un refus");
+        assert_eq!(crate::commande_projet(true, &projet.to_lowercase().replace('\\', "/")), 0);
+        assert!(suspended(pid), "node devrait être suspendu par --pause-projet");
+        assert_eq!(crate::commande_projet(false, projet), 0);
+        assert!(!suspended(pid), "node devrait être repris par --reveil-projet");
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_file(js);

@@ -108,6 +108,11 @@ Tant que la souris survole la liste, l'ordre des lignes se fige (on vise sans qu
 Lookout.exe --avant-jeu [--json]   sans fenêtre (~1,5 s) : fantômes sûrs, mise en veille des apps en arrière-plan,
                                  cache vidé (si admin), plan d'alimentation ; mémorise les apps endormies
 Lookout.exe --apres-jeu [--json]   restaure le plan et réveille les apps endormies (préchargement mémoire) ; ~20 ms
+Lookout.exe --pause-projet <dossier>    sans fenêtre ni admin : met en pause le projet (processus suspendus, RAM libérée), comme le bouton
+                                 de l'interface ; {"v":1,"pause":N,"libere_mo":M} ; code 0 si <dossier> est un projet (sous le dossier des
+                                 projets, C:\Dev par défaut), même avec N=0 ; code 2 sinon
+Lookout.exe --reveil-projet <dossier>   l'inverse (reprise + préchargement) ; {"v":1,"reveille":N} ; mêmes codes
+Lookout.exe --etat-projets       {"v":1,"projets":[{"dossier":"C:\\Dev\\x","en_pause":false}]} : projets en cours
 Lookout.exe --etat-dev             1 ligne JSON (format défini avec Ultimate) : serveurs de dev, Docker, WSL ; ~20–30 ms
 Lookout.exe --memoire-jeu <exe|dossier>  JSON : pic de RAM connu du jeu (ou du plus gros exe sous le dossier) et ce qu'il manque (V3)
 Lookout.exe --couper-dev [--serveurs] [--docker] [--wsl] [--seulement cle1,cle2] [--json]

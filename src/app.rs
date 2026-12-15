@@ -1213,45 +1213,17 @@ impl App {
                 }
             }
             Action::SleepProject(dir) => {
-                let Some(pr) = self.projects.iter().find(|p| p.dir == dir).cloned() else { return };
-                let (mut n, mut freed, mut errs) = (0, 0u64, Vec::new());
-                let now = sys::suspended_now();
-                for k in &pr.keys {
-                    // déjà endormi : on ne suspend pas une 2e fois
-                    if now.contains(&(k.pid, k.ctime)) {
-                        continue;
-                    }
-                    match sys::suspend(k.pid, k.ctime, true) {
-                        Ok(()) => {
-                            n += 1;
-                            freed += sys::trim(k.pid, k.ctime).unwrap_or(0);
-                        }
-                        Err(e) => errs.push(e),
-                    }
-                }
+                let Some((name, n, freed, errs)) = self.endormir_projet(&dir) else { return };
                 if n > 0 {
-                    self.log(vec![crate::journal::Rec { t: crate::journal::now(), what: "sieste".into(), name: pr.name.clone(), bytes: freed }]);
-                    self.toast(tr!("Projet « {x} » endormi : {n} processus suspendus, {s} libérés|Projet « {x} » endormi : {n} processus suspendus, {s} libérés", x = pr.name, n = n, s = human_bytes(freed)), false);
+                    self.toast(tr!("Projet « {x} » endormi : {n} processus suspendus, {s} libérés|Projet « {x} » endormi : {n} processus suspendus, {s} libérés", x = name, n = n, s = human_bytes(freed)), false);
                 } else {
                     self.toast(errs.first().cloned().unwrap_or_else(|| tr!("rien à endormir").into()), true);
                 }
                 self.sample_now();
             }
             Action::WakeProject(dir) => {
-                let Some(pr) = self.projects.iter().find(|p| p.dir == dir).cloned() else { return };
-                let mut n = 0;
-                let now = sys::suspended_now();
-                for k in &pr.keys {
-                    // seulement ceux qui sont suspendus (état réel, pas la dernière mesure)
-                    if !now.contains(&(k.pid, k.ctime)) {
-                        continue;
-                    }
-                    if sys::suspend(k.pid, k.ctime, false).is_ok() {
-                        n += 1;
-                        let _ = sys::prefetch(k.pid, k.ctime);
-                    }
-                }
-                self.toast(tr!("Projet « {x} » réveillé : {n} processus|Projet « {x} » réveillé : {n} processus", x = pr.name, n = n), false);
+                let Some((name, n)) = self.reveiller_projet(&dir) else { return };
+                self.toast(tr!("Projet « {x} » réveillé : {n} processus|Projet « {x} » réveillé : {n} processus", x = name, n = n), false);
                 self.sample_now();
             }
             Action::StartupToggle(i, on) => {
@@ -1271,6 +1243,49 @@ impl App {
                 let _ = std::process::Command::new("explorer.exe").arg(format!("https://www.google.com/search?q={q}+{}+windows", tr!("processus"))).spawn();
             }
         }
+    }
+
+    /// Endort un projet (processus suspendus, RAM libérée). Sert l'interface et `--pause-projet`.
+    /// Renvoie (nom, processus suspendus, octets libérés, erreurs), ou `None` si le projet n'est pas en cours.
+    pub fn endormir_projet(&mut self, dir: &str) -> Option<(String, usize, u64, Vec<String>)> {
+        let pr = self.projects.iter().find(|p| crate::qol::meme_dossier(&p.dir, dir)).cloned()?;
+        let (mut n, mut freed, mut errs) = (0, 0u64, Vec::new());
+        let now = sys::suspended_now();
+        for k in &pr.keys {
+            // déjà endormi : on ne suspend pas une 2e fois
+            if now.contains(&(k.pid, k.ctime)) {
+                continue;
+            }
+            match sys::suspend(k.pid, k.ctime, true) {
+                Ok(()) => {
+                    n += 1;
+                    freed += sys::trim(k.pid, k.ctime).unwrap_or(0);
+                }
+                Err(e) => errs.push(e),
+            }
+        }
+        if n > 0 {
+            self.log(vec![crate::journal::Rec { t: crate::journal::now(), what: "sieste".into(), name: pr.name.clone(), bytes: freed }]);
+        }
+        Some((pr.name, n, freed, errs))
+    }
+
+    /// Réveille un projet (reprise puis préchargement). Renvoie (nom, processus repris).
+    pub fn reveiller_projet(&mut self, dir: &str) -> Option<(String, usize)> {
+        let pr = self.projects.iter().find(|p| crate::qol::meme_dossier(&p.dir, dir)).cloned()?;
+        let mut n = 0;
+        let now = sys::suspended_now();
+        for k in &pr.keys {
+            // seulement ceux qui sont suspendus (état réel, pas la dernière mesure)
+            if !now.contains(&(k.pid, k.ctime)) {
+                continue;
+            }
+            if sys::suspend(k.pid, k.ctime, false).is_ok() {
+                n += 1;
+                let _ = sys::prefetch(k.pid, k.ctime);
+            }
+        }
+        Some((pr.name, n))
     }
 
     fn kill_keys(&mut self, keys: &[Key], tree: bool) -> (usize, Vec<String>, u64) {

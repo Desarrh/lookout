@@ -183,7 +183,7 @@ Les tests écrivent leurs données sous `C:\Dev\vigie\target\` avec `VIGIE_DATA_
 | `--memoire-jeu <exe ou dossier>` | Pic de RAM connu du jeu (le plus gros exe sous un dossier), manque actuel | `{"v":1,"connu","nom","exe","chemin","pic_mo","disponible_mo","manque_mo"}` | non |
 | `--set-taskmgr on\|off` | Instance élevée éphémère : copie et clé IFEO | — | oui |
 
-- **Marqueur `VigieCli`** : `build.rs` est la source de vérité. La ressource de version de l'exe liste les commandes comprises (aujourd'hui `avant-jeu apres-jeu etat-dev couper-dev memoire-jeu memoire-jeu-dossier couper-dev-seulement`). Ultimate la lit avant d'appeler une commande. Toute nouvelle commande y est ajoutée.
+- **Marqueur `VigieCli`** : `build.rs` est la source de vérité. La ressource de version de l'exe liste les commandes comprises (aujourd'hui `avant-jeu apres-jeu etat-dev couper-dev memoire-jeu memoire-jeu-dossier couper-dev-seulement pause-projet reveil-projet etat-projets`). Ultimate la lit avant d'appeler une commande. Toute nouvelle commande y est ajoutée.
 - **Qui peut appeler** : tout processus de la session de l'utilisateur, avec ses propres droits. Ces commandes ne donnent aucun droit de plus que ceux qu'il a déjà (terminer ses propres processus). Ce sont les intouchables du §1 qui limitent les dégâts d'un appel non désiré.
 
 ### Élévation et Gestionnaire des tâches

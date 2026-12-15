@@ -297,6 +297,44 @@ fn window_icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
+/// App sans fenêtre avec une première mesure (projets en cours connus), réglages jamais réécrits.
+fn app_sans_fenetre() -> app::App {
+    let ctx = egui::Context::default();
+    let mut s = app::Settings::load();
+    s.gpu = false;
+    let mut a = app::App::new(&ctx, s);
+    a.headless = true;
+    let t0 = Instant::now();
+    while a.snap.is_none() && t0.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(30));
+        a.tick();
+    }
+    a
+}
+
+/// `--pause-projet <dossier>` / `--reveil-projet <dossier>` : une ligne JSON.
+/// Code 0 si le dossier est un projet (même sans processus), 2 sinon.
+fn commande_projet(pause: bool, dossier: &str) -> i32 {
+    let racine = app::Settings::load().dev_root;
+    let p = std::path::Path::new(dossier.trim());
+    let projet = !dossier.trim().is_empty()
+        && p.is_dir()
+        && p.parent().is_some_and(|par| qol::meme_dossier(&par.to_string_lossy(), &racine));
+    if !projet {
+        println!("{}", serde_json::json!({"v": 1, "erreur": "dossier inconnu ou pas un projet"}));
+        return 2;
+    }
+    let mut a = app_sans_fenetre();
+    let json = if pause {
+        let (n, freed) = a.endormir_projet(dossier).map_or((0, 0), |(_, n, f, _)| (n, f));
+        serde_json::json!({"v": 1, "pause": n, "libere_mo": freed >> 20})
+    } else {
+        serde_json::json!({"v": 1, "reveille": a.reveiller_projet(dossier).map_or(0, |(_, n)| n)})
+    };
+    println!("{json}");
+    0
+}
+
 /// `--avant-jeu` (sans fenêtre, pour le launcher) : chasse les fantômes sûrs, vide la veille (si admin),
 /// passe en Performances élevées. Résumé sur la sortie standard et dans %APPDATA%\Vigie\dernier-jeu.txt.
 fn headless_game(enter: bool, json: bool) -> i32 {
@@ -586,7 +624,7 @@ fn main() {
     DEPART.get_or_init(Instant::now);
     let args: Vec<String> = std::env::args().skip(1).collect();
     // ancien nom « Vigie » : réglages et journal déplacés vers « Lookout » avant toute lecture
-    const CLI: &[&str] = &["--set-taskmgr", "--avant-jeu", "--apres-jeu", "--etat-dev", "--memoire-jeu", "--memoire-jeu-dossier", "--couper-dev"];
+    const CLI: &[&str] = &["--pause-projet", "--reveil-projet", "--etat-projets", "--set-taskmgr", "--avant-jeu", "--apres-jeu", "--etat-dev", "--memoire-jeu", "--memoire-jeu-dossier", "--couper-dev"];
     let cli = args.iter().any(|a| CLI.contains(&a.as_str()));
     let nom = *app::NOM.get_or_init(|| app::resoudre_nom(cli));
     socle::crash::install(nom, env!("CARGO_PKG_VERSION"));
@@ -595,6 +633,18 @@ fn main() {
         std::process::exit(if sys::set_taskmgr_direct(on).is_ok() { 0 } else { 1 });
     }
     let json = args.iter().any(|a| a == "--json");
+    // pour Launcher : mettre un projet en pause / le réveiller sans ouvrir la fenêtre
+    for (opt, pause) in [("--pause-projet", true), ("--reveil-projet", false)] {
+        if let Some(i) = args.iter().position(|a| a == opt) {
+            std::process::exit(commande_projet(pause, args.get(i + 1).map(String::as_str).unwrap_or("")));
+        }
+    }
+    if args.iter().any(|a| a == "--etat-projets") {
+        let a = app_sans_fenetre();
+        let projets: Vec<_> = a.projects.iter().map(|p| serde_json::json!({"dossier": p.dir, "en_pause": p.asleep()})).collect();
+        println!("{}", serde_json::json!({"v": 1, "projets": projets}));
+        std::process::exit(0);
+    }
     if args.iter().any(|a| a == "--avant-jeu") {
         std::process::exit(headless_game(true, json));
     }
