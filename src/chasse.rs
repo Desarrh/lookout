@@ -54,6 +54,8 @@ pub fn icone(ui: &Ui, c: egui::Pos2, taille: f32, ic: Icon, col: Color32) {
 /// Panneau de verre (zone déclarée au socle + liseré clair) ; sur fond uni, une surface pleine.
 pub fn verre(ui: &Ui, hab: &Habillage, r: Rect, rayon: f32) {
     hab.marquer(ui.ctx(), r, rayon);
+    // le rayon est déjà celui du thème (le verre du socle a le même) : pas de facteur de plus
+    let cr = |r: f32| CornerRadius::same(r.round().clamp(0.0, 255.0) as u8);
     if !hab.avec_image() {
         ui.painter().rect_filled(r, cr(rayon), hab.palette_base().surface);
     }

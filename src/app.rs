@@ -451,8 +451,9 @@ impl App {
                 s.apparence.theme = Some(if d { theme::ModeTheme::Sombre } else { theme::ModeTheme::Clair });
             }
         }
-        // fond jamais choisi : celui de la maquette « Chasse » (fond fourni avec Windows), sinon uni
-        if s.apparence.fond.is_none() {
+        // fond jamais choisi : celui de la maquette « Chasse » (fond fourni avec Windows), sinon uni.
+        // Jamais si un thème a été reçu (`aspect`) : son fond, ou son absence, est celui de l'utilisateur.
+        if s.apparence.fond.is_none() && s.apparence.aspect.is_none() {
             let img = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join(r"Web\Wallpaper\ThemeC\img28.jpg");
             if img.is_file() {
                 use socle::theme::fond::{Cadrage, Fond, Source};
