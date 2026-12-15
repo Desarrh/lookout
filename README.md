@@ -66,6 +66,15 @@ Ubisoft, Xbox… (section « Jeux » du chasseur). Le mode « avant de jouer » 
 **Boîte noire** (V4) — survoler un graphique de Performances (processeur, mémoire, GPU, disque) montre les 5 coupables de cet
 instant ; un clic l'épingle sous les graphiques, même si les processus sont morts depuis.
 
+**Surveillance** (Ctrl+5) — **fuites mémoire** : un processus dont la RAM privée monte sans arrêt depuis des heures
+est signalé, regroupé par appli, avec sa courbe, « +X Mo en Y h » et l'action proposée. Une mesure par processus toutes les
+3 min (jamais sous 32 Mo), 10 h d'historique au plus, en mémoire seulement ; tendance sur les médianes de 6 tranches : un pic,
+un cache qui se stabilise ou des dents de scie ne comptent pas, il faut 2 h d'observation et au moins 200 Mo gagnés.
+**Alertes** : quand la RAM totale (90 %) ou le processeur (95 %) dépasse son seuil pendant 3 min, une bande dit qui en est la cause et
+propose une action (nettoyer le Chasseur, mettre un projet en pause, fermer l'appli) ; jamais d'action automatique, jamais de
+fermeture proposée pour un processus protégé ou système, 30 min avant de ré-alerter, « Ignorer cette appli », silence total pendant
+un jeu ou une appli en plein écran (l'alerte est montrée ensuite). Tous les seuils sont réglables dans la vue.
+
 **Performances** — historique CPU, mémoire (engagée, en veille), GPU, disque, réseau ; plus gros consommateurs.
 
 **Avant de jouer** (colonne de droite du chasseur, Ctrl+G ; confirmation avant de lancer) — chasse les fantômes sûrs, met en veille les apps en arrière-plan
@@ -81,7 +90,7 @@ La colonne montre aussi, pour le dernier jeu suivi, le besoin (pic + 10 %) face 
 |---|---|
 | Ctrl+K (ou Ctrl+P) | Palette de commandes floue (« jeu », « admin », nom d'un processus…) |
 | Taper / Ctrl+F | Recherche floue (accents, initiales, fautes) : nom, description, PID, titre, ligne de commande, `:3000` = qui écoute sur ce port. Suggestions (↓), Tab complète, historique |
-| Ctrl+1 / 2 / 3 / 4 (ou Ctrl+Maj+P / F / G / D) | Processus / Chasseur / Performances / Démarrage — marche en AZERTY |
+| Ctrl+1 / 2 / 3 / 4 / 5 (ou Ctrl+Maj+P / F / G / D) | Processus / Chasseur / Performances / Démarrage / Surveillance — marche en AZERTY |
 | ↑ ↓ PgPréc PgSuiv Début Fin (+Maj) | Naviguer (étendre la sélection) ; ← → replier / déplier |
 | Entrée | Basculer vers la fenêtre |
 | Suppr / Maj+Suppr | Terminer / terminer l'arborescence |
@@ -167,6 +176,7 @@ Lookout is a very light Windows task manager written in Rust, with a built-in **
 - **Before gaming:** for your last game, its peak RAM next to what is available now and after cleanup.
 - **Appearance (⋯ menu or Ctrl+K):** dark, light, or match Windows; background image and glass opacity down to 0%.
 - **Flight recorder:** hover a performance graph to see the top five processes at that moment.
+- **Leaks and alerts (Ctrl+5):** spots a process whose memory keeps climbing for hours (+X MB in Y h, with its curve) and warns when total RAM or CPU stays too high, naming the cause and offering an action. Nothing is ever done automatically, protected processes are never offered for closing, and alerts stay silent while you game.
 - **Startup apps:** see how much RAM each one uses and turn it off without uninstalling it.
 
 Lookout renders on the CPU, so it never wakes your graphics card while you play. It uses about 37 MB of RAM with the window open and 13 MB when minimized.

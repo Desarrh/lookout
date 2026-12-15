@@ -129,6 +129,7 @@ impl App {
         };
         chasse::verre(ui, &self.hab, m, rayon);
         let haut = self.draw_tabs(ui, m, jeu);
+        let haut = if self.s.view == View::Watch { haut } else { self.draw_bandeau(ui, m, haut) };
         let content = Rect::from_min_max(pos2(m.left(), haut), m.max);
         let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
         cu.set_clip_rect(content.intersect(ui.clip_rect()));
@@ -151,6 +152,7 @@ impl App {
             egui::CentralPanel::default().frame(Frame::NONE).show(&mut cu, |ui| match view {
                 View::Procs => self.draw_procs(ui),
                 View::Perf => self.draw_perf(ui),
+                View::Watch => self.draw_watch(ui),
                 _ => self.draw_startup(ui),
             });
         }
@@ -179,7 +181,7 @@ impl App {
         let (x0, x1) = (m.left() + 24.0, m.right() - 24.0);
         let ny = m.top() + 26.0;
         let mut x = x0;
-        for (v, t, k) in [(View::Procs, tr!("Processus"), "Ctrl+1"), (View::Hunter, tr!("Chasseur"), "Ctrl+2"), (View::Perf, tr!("Performances"), "Ctrl+3"), (View::Startup, tr!("Démarrage"), "Ctrl+4")] {
+        for (v, t, k) in [(View::Procs, tr!("Processus"), "Ctrl+1"), (View::Hunter, tr!("Chasseur"), "Ctrl+2"), (View::Perf, tr!("Performances"), "Ctrl+3"), (View::Startup, tr!("Démarrage"), "Ctrl+4"), (View::Watch, tr!("Surveillance"), "Ctrl+5")] {
             let actif = self.s.view == v;
             let w = ui.painter().layout_no_wrap(t.to_string(), if actif { fb(13.0) } else { f(13.0) }, p.text).size();
             let hit = Rect::from_min_max(pos2(x - 8.0, m.top() + 4.0), pos2(x + w.x + 8.0, ny + 16.0));
@@ -1392,7 +1394,7 @@ impl App {
                 for (k, v) in [
                     (tr!("Ctrl+K (ou Ctrl+P)"), tr!("Palette de commandes")),
                     (tr!("Ctrl+F ou taper"), tr!("Rechercher, floue (nom, PID, :port…) ; Tab complète, ↓ suggestions")),
-                    ("Ctrl+1 / 2 / 3 / 4", tr!("Processus / Chasseur / Performances / Démarrage (aussi Ctrl+Maj+P / F / G / D)")),
+                    ("Ctrl+1 / 2 / 3 / 4 / 5", tr!("Processus / Chasseur / Performances / Démarrage / Surveillance (aussi Ctrl+Maj+P / F / G / D)")),
                     (tr!("↑ ↓ PgPréc PgSuiv Début Fin"), tr!("Naviguer (Maj : étendre la sélection)")),
                     ("← →", tr!("Replier / déplier (arbre)")),
                     (&*self.touches("tree"), tr!("Arbre / liste à plat")),
@@ -1429,6 +1431,7 @@ impl App {
             Command::new("view:hunter", tr!("Vue Chasseur de RAM")).group(tr!("Vue")).keys("Ctrl+2").icon(Icon::Ghost),
             Command::new("view:perf", tr!("Vue Performances")).group(tr!("Vue")).keys("Ctrl+3").icon(Icon::Chart),
             Command::new("view:startup", tr!("Vue Démarrage")).group(tr!("Vue")).keys("Ctrl+4").icon(Icon::Power),
+            Command::new("view:watch", tr!("Vue Surveillance")).group(tr!("Vue")).keys("Ctrl+5").icon(Icon::Eye),
             Command::new("tree", tr!("Arbre / liste à plat")).group(tr!("Vue")).keys(self.touches("tree")).icon(Icon::Tree),
             Command::new("theme", tr!("Basculer clair / sombre")).group(tr!("Vue")).icon(if self.hab.sombre() { Icon::Sun } else { Icon::Moon }),
             Command::new("sample", tr!("Mesurer maintenant")).group(tr!("Système")).keys(self.touches("sample")).icon(Icon::Refresh),
@@ -1528,6 +1531,7 @@ impl App {
             "view:hunter" => Action::SetView(View::Hunter),
             "view:perf" => Action::SetView(View::Perf),
             "view:startup" => Action::SetView(View::Startup),
+            "view:watch" => Action::SetView(View::Watch),
             "tree" => {
                 self.s.tree = !self.s.tree;
                 self.rows_dirty = true;
@@ -1616,6 +1620,7 @@ impl App {
                 2 => self.s.view = View::Hunter,
                 3 => self.s.view = View::Perf,
                 4 => self.s.view = View::Startup,
+                5 => self.s.view = View::Watch,
                 _ => {}
             }
         }

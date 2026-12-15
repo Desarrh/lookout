@@ -19,6 +19,7 @@ pub enum View {
     Hunter,
     Perf,
     Startup,
+    Watch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -106,6 +107,16 @@ pub struct Settings {
     pub apparence: socle::theme::Apparence,
     /// raccourcis modifiés (id → texte de `Raccourci::texte`, null = aucun) ; absent = défaut
     pub raccourcis: std::collections::BTreeMap<String, Option<String>>,
+    /// surveillance : applis ignorées (noms d'exe), pour les fuites comme pour les alertes
+    pub surv_ignore: Vec<String>,
+    pub fuites_on: bool,
+    /// alerte RAM / CPU : seuil en % (0 = désactivée)
+    pub alerte_ram: u32,
+    pub alerte_cpu: u32,
+    /// durée au-dessus du seuil avant d'alerter (minutes)
+    pub alerte_min: u32,
+    /// délai avant de ré-alerter (minutes)
+    pub alerte_delai: u32,
 }
 
 impl Default for Settings {
@@ -136,6 +147,12 @@ impl Default for Settings {
             langue: String::new(),
             apparence: Default::default(),
             raccourcis: Default::default(),
+            surv_ignore: Vec::new(),
+            fuites_on: true,
+            alerte_ram: 90,
+            alerte_cpu: 95,
+            alerte_min: 3,
+            alerte_delai: 30,
         }
     }
 }
@@ -282,6 +299,10 @@ pub enum Action {
     WakeProject(String),
     StartupToggle(usize, bool),
     StartupRefresh,
+    /// surveillance : ne plus signaler cette appli (nom d'exe)
+    IgnoreApp(String),
+    UnignoreApp(String),
+    DismissAlert(usize),
 }
 
 /// Textes d'un processus en minuscules, pour la recherche et le tri par nom.
@@ -399,6 +420,12 @@ pub struct App {
     job_rx: Receiver<crate::travail::Fini>,
     pub busy: usize,
     peaks_saved: std::time::Instant,
+    /// lancement : horloge de la surveillance
+    pub t0: std::time::Instant,
+    pub suivi: crate::fuites::Suivi,
+    pub alertes: crate::alertes::Alertes,
+    /// une alerte vient d'apparaître : faire clignoter la barre des tâches (jamais de focus pris)
+    pub attention: bool,
     releve_saved: std::time::Instant,
 }
 
@@ -487,7 +514,7 @@ impl App {
         crate::travail::EtatJeu::migrer(s.prev_power.take());
         let game_active = crate::travail::EtatJeu::load().actif;
         if let Ok(v) = std::env::var("VIGIE_VIEW") {
-            s.view = match v.as_str() { "hunter" => View::Hunter, "perf" => View::Perf, "startup" => View::Startup, _ => View::Procs };
+            s.view = match v.as_str() { "hunter" => View::Hunter, "perf" => View::Perf, "startup" => View::Startup, "watch" => View::Watch, _ => View::Procs };
         }
         App {
             ctx: ctx.clone(),
@@ -563,6 +590,10 @@ impl App {
             job_rx,
             busy: 0,
             peaks_saved: std::time::Instant::now(),
+            t0: std::time::Instant::now(),
+            suivi: Default::default(),
+            alertes: Default::default(),
+            attention: false,
             releve_saved: std::time::Instant::now(),
             s,
         }
@@ -735,6 +766,9 @@ impl App {
         crate::qol::push_moment(&mut self.blackbox, crate::qol::moment(&snap), HIST);
         let untouchable = crate::qol::self_and_ancestors(&snap, self.self_pid);
         self.projects = crate::qol::projects(&snap, self.session, &self.s.dev_root, &untouchable);
+        if !self.headless {
+            self.surveiller(&snap, &untouchable);
+        }
         let icons = &self.icons;
         let desc = |path: &str| icons.get(path).and_then(|e| e.desc.clone()).filter(|d| !d.is_empty());
         if crate::qol::track_games(&snap, &mut self.s.game_peaks, desc) && self.peaks_saved.elapsed() > Duration::from_secs(30) && !self.headless {
@@ -772,6 +806,31 @@ impl App {
         self.lower_ok = false;
         self.snap = Some(snap);
         self.rows_dirty = true;
+    }
+
+    /// Fuites et alertes : appelé à chaque mesure, presque gratuit entre deux prises (voir les tests).
+    fn surveiller(&mut self, snap: &Snapshot, intouchables: &HashSet<Key>) {
+        use crate::alertes::{Alerte, Metrique, Reglages};
+        let now = self.horloge();
+        if self.s.fuites_on {
+            self.suivi.observer(now, &snap.procs);
+        }
+        if crate::demo::enabled() && self.suivi.fuites.is_empty() && self.alertes.histo.is_empty() {
+            crate::demo::surveillance(now, &snap.procs, &mut self.suivi, &mut self.alertes);
+        }
+        let t = &snap.totals;
+        let ram = t.mem_used as f32 / t.mem_total.max(1) as f32 * 100.0;
+        let r = Reglages { ram_seuil: self.s.alerte_ram, cpu_seuil: self.s.alerte_cpu, duree_s: self.s.alerte_min.clamp(1, 30) as u64 * 60, delai_s: self.s.alerte_delai.clamp(5, 240) as u64 * 60 };
+        let silence = self.game_active || snap.fullscreen;
+        let chasseur: u64 = self.ghosts.iter().filter(|g| g.safe).map(|g| g.ram).sum();
+        let (ignore, projets) = (&self.s.surv_ignore, &self.projects);
+        self.alertes.evaluer(now, ram, t.cpu, silence, &r, |m| {
+            let causes = crate::alertes::causes(&snap.procs, m, ignore, intouchables, projets, 3);
+            (!causes.is_empty()).then(|| Alerte { metrique: m, valeur: 0.0, t: 0, causes, chasseur: if m == Metrique::Ram { chasseur } else { 0 }, differee: false })
+        });
+        if std::mem::take(&mut self.alertes.nouvelle) {
+            self.attention = true;
+        }
     }
 
     pub fn sample_now(&self) {
@@ -1073,6 +1132,19 @@ impl App {
                 self.toast(tr!("Nettoyage en cours ({n} fantôme(s))…|Nettoyage en cours ({n} fantôme(s))…", n = plan.len()), false);
                 self.spawn_job(crate::travail::Travail::Nettoyer(plan));
             }
+            Action::IgnoreApp(nom) => {
+                if !self.s.surv_ignore.iter().any(|n| n.eq_ignore_ascii_case(&nom)) {
+                    self.s.surv_ignore.push(nom.clone());
+                    self.s.save();
+                }
+                self.alertes.oublier_appli(&nom);
+                self.toast(tr!("« {x} » ne sera plus signalé", x = nom), false);
+            }
+            Action::UnignoreApp(nom) => {
+                self.s.surv_ignore.retain(|n| !n.eq_ignore_ascii_case(&nom));
+                self.s.save();
+            }
+            Action::DismissAlert(i) => self.alertes.fermer(i),
             Action::Whitelist(rule) => {
                 if !self.s.whitelist.contains(&rule) {
                     self.s.whitelist.push(rule.clone());

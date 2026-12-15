@@ -55,6 +55,32 @@ pub fn retirer(pid: u32) {
     A_REFAIRE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Surveillance de la démo : deux fuites et une alerte RAM inventées (rien de la machine).
+pub fn surveillance(now: u64, procs: &[Proc], suivi: &mut crate::fuites::Suivi, alertes: &mut crate::alertes::Alertes) {
+    use crate::alertes::{Alerte, Cause, Metrique};
+    let cle = |pid: u32| procs.iter().find(|p| p.key.pid == pid).map_or(Key { pid, ctime: 1 }, |p| p.key);
+    let serie = |depart: u64, par_ech: u64, n: u64| -> Vec<(u64, u64)> { (0..n).map(|i| (now - (n - 1 - i) * crate::fuites::PAS_S, (depart + i * par_ech + (i * 7919 % 13)) * MB)).collect() };
+    suivi.injecter(cle(4144), "browser.exe", serie(520, 8, 110));
+    suivi.injecter(cle(4150), "browser.exe", serie(260, 4, 110));
+    suivi.injecter(cle(5240), "langserver.exe", serie(310, 3, 90));
+    let cause = |nom: &str, go: f64, pid: u32, fenetre: bool, projet: Option<(&str, &str)>| Cause {
+        nom: nom.into(),
+        valeur: go * GB as f64,
+        cles: vec![cle(pid)],
+        fermable: true,
+        fenetre,
+        projet: projet.map(|(a, b)| (a.to_string(), b.to_string())),
+    };
+    alertes.injecter(Alerte {
+        metrique: Metrique::Ram,
+        valeur: 93.0,
+        t: now - 240,
+        causes: vec![cause("browser.exe", 2.4, 4144, true, None), cause("starfall.exe", 3.3, 7300, true, None), cause("dotnet.exe", 0.4, 9300, false, Some(("budget-api", r"D:\Projects\budget-api")))],
+        chasseur: 600 * MB,
+        differee: false,
+    });
+}
+
 fn noise(i: u64, t: u64) -> f32 {
     let mut h = (i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.wrapping_mul(0xBF58_476D_1CE4_E5B9)).wrapping_add(t);
     h ^= h >> 29;

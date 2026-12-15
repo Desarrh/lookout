@@ -105,6 +105,7 @@ Le Gestionnaire des tâches de Windows montre ce qui tourne, mais il ne dit pas 
 | `sys.rs` | Couche Windows : lecture noyau, fenêtres, ports, actions vérifiées par date de création, UAC, plan d'alimentation, IFEO, icônes |
 | `pdh.rs` | Compteurs PDH : GPU par processus et total, mémoire GPU (bornée par l'adaptateur), disque et réseau totaux |
 | `hunter.rs` | Chasseur : règles des fantômes, listes `PROTECTED` et `DOCKER_PROCS`, règle IA `is_ai_cmd` |
+| `fuites.rs`, `alertes.rs`, `surveillance.rs` | Surveillance (Ctrl+5) : fuites (1 mesure / processus / 3 min, médianes de 6 tranches, ~0,5 ms pour 500 processus), alertes RAM / CPU (machine à états sans interface, testée sur des séries inventées), vue et bande d'alerte. Réutilise `hunter` (protégés, agents IA) et `qol` (projets) |
 | `qol.rs` | Projets (V2), pics des jeux (V3), boîte noire (V4), chaîne d'ancêtres intouchables (`ancestors`) |
 | `travail.rs` | Actions longues sur un thread (chasse, mode jeu, fin du mode jeu) ; état du mode jeu (`mode-jeu.json`) |
 | `cli.rs` | Commandes sans fenêtre pour Ultimate : `--etat-dev`, `--couper-dev`, réveil des apps endormies |

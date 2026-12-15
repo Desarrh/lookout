@@ -2111,6 +2111,7 @@ dependencies = [
 [[package]]
 name = "socle"
 version = "0.5.0"
+source = "git+https://github.com/Desarrh/socle?tag=v0.5.0#5d92a17398443db7a85b8f863867e87c1b298f15"
 dependencies = [
  "egui",
  "image",
@@ -2481,7 +2482,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vigie"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "egui",

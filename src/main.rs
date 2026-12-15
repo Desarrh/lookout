@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(deprecated)]
 
+mod alertes;
 mod app;
 mod chasse;
 mod cli;
 mod demo;
+mod fuites;
 mod docker;
 mod hunter;
 mod journal;
@@ -12,6 +14,7 @@ mod pdh;
 mod qol;
 mod sampler;
 mod startup;
+mod surveillance;
 mod sys;
 mod travail;
 mod ui;
@@ -222,6 +225,12 @@ impl ApplicationHandler<UserEvent> for Runner {
                 // réduite, ou jeu / vidéo en plein écran par-dessus : mesure traitée, aucune image
                 if let Some(app) = self.app.as_mut() {
                     app.tick();
+                    // alerte : la barre des tâches clignote (ne prend jamais le focus) ; jamais en test
+                    if std::mem::take(&mut app.attention) && !socle::testmode::enabled() && !app.fullscreen && !app.game_active {
+                        if let Some(g) = &self.gfx {
+                            g.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+                        }
+                    }
                     if app.minimized || app.fullscreen {
                         return;
                     }
