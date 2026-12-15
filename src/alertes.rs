@@ -99,17 +99,19 @@ impl Alertes {
                 let depuis = *self.depuis[i].get_or_insert(now);
                 let calme = self.derniere[i].is_none_or(|d| now >= d + r.delai_s);
                 let deja = self.visibles.iter().chain(&self.differees).any(|a| a.metrique == m);
-                if now >= depuis + r.duree_s && calme && !deja {
-                    if let Some(mut a) = construire(m) {
-                        self.derniere[i] = Some(now);
-                        a.t = now;
-                        a.valeur = val;
-                        a.differee = silence;
-                        if silence {
-                            self.differees.push(a);
-                        } else {
-                            self.publier(a);
-                        }
+                if now >= depuis + r.duree_s
+                    && calme
+                    && !deja
+                    && let Some(mut a) = construire(m)
+                {
+                    self.derniere[i] = Some(now);
+                    a.t = now;
+                    a.valeur = val;
+                    a.differee = silence;
+                    if silence {
+                        self.differees.push(a);
+                    } else {
+                        self.publier(a);
                     }
                 }
             } else if val + 3.0 < seuil {

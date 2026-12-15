@@ -181,6 +181,15 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
             self.app = Some(a);
         }
+        // fond « Windows » du socle : le vrai fond d'écran à sa vraie place (sans cela, il reste étiré)
+        if let Some(app) = self.app.as_mut() {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = window.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    app.hab.set_fenetre(w.hwnd.get());
+                }
+            }
+        }
         window.request_redraw();
         self.gfx = Some(Gfx { window, egui, _context: context, surface, renderer });
     }
@@ -194,6 +203,11 @@ impl ApplicationHandler<UserEvent> for Runner {
                 el.exit();
             }
             WindowEvent::RedrawRequested => self.paint(),
+            WindowEvent::Moved(_) => {
+                if self.app.as_ref().is_some_and(|a| a.hab.suit_le_bureau()) {
+                    gfx.window.request_redraw();
+                }
+            }
             WindowEvent::Occluded(o) => {
                 if let Some(app) = self.app.as_mut() {
                     app.set_background(o);

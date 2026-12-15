@@ -136,7 +136,7 @@ pub fn grouper(fuites: &[Fuite], ignore: &[String]) -> Vec<FuiteApp> {
             None => apps.push(FuiteApp { name: f.name.clone(), gain: f.gain, duree_s: f.duree_s, actuel: f.actuel, courbe: f.courbe.clone(), cles: vec![f.key] }),
         }
     }
-    apps.sort_by(|a, b| b.gain.cmp(&a.gain));
+    apps.sort_by_key(|a| std::cmp::Reverse(a.gain));
     apps
 }
 

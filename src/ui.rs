@@ -129,13 +129,15 @@ impl App {
         };
         chasse::verre(ui, &self.hab, m, rayon);
         let haut = self.draw_tabs(ui, m, jeu);
+        let haut0 = haut;
         let haut = if self.s.view == View::Watch { haut } else { self.draw_bandeau(ui, m, haut) };
         let content = Rect::from_min_max(pos2(m.left(), haut), m.max);
         let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
         cu.set_clip_rect(content.intersect(ui.clip_rect()));
         let view = self.s.view;
         if view == View::Hunter {
-            self.draw_hunter(&mut cu, m);
+            // le chasseur se place depuis le haut du panneau : on le descend de la hauteur de la bande d'alerte
+            self.draw_hunter(&mut cu, Rect::from_min_max(pos2(m.left(), m.top() + (haut - haut0)), m.max));
         } else {
             self.draw_status(&mut cu);
             if view == View::Procs {

@@ -107,15 +107,15 @@ impl App {
             acts.push(Action::SetView(crate::app::View::Watch));
         }
         let cause = a.causes.iter().find(|c| !self.s.surv_ignore.iter().any(|i| i.eq_ignore_ascii_case(&c.nom))).cloned();
-        if let Some(c) = &cause {
-            if child.add(egui::Button::new(RichText::new(tr!("Ignorer {x}", x = c.nom)).size(12.5))).clicked() {
-                acts.push(Action::IgnoreApp(c.nom.clone()));
-            }
+        if let Some(c) = &cause
+            && child.add(egui::Button::new(RichText::new(tr!("Ignorer {x}", x = c.nom)).size(12.5))).clicked()
+        {
+            acts.push(Action::IgnoreApp(c.nom.clone()));
         }
-        if let Some((l, act)) = self.actions_alerte(&a).into_iter().next() {
-            if child.add(egui::Button::new(RichText::new(l).size(12.5).strong())).clicked() {
-                acts.push(act);
-            }
+        if let Some((l, act)) = self.actions_alerte(&a).into_iter().next()
+            && child.add(egui::Button::new(RichText::new(l).size(12.5).strong())).clicked()
+        {
+            acts.push(act);
         }
         let gauche = Rect::from_min_max(r.min + vec2(12.0, 0.0), pos2(child.min_rect().left().max(r.left() + 200.0) - 8.0, r.max.y));
         let mut l = texte_alerte(&a, self.minutes_alerte());
@@ -157,10 +157,10 @@ impl App {
                         acts.push(act);
                     }
                 }
-                if let Some(c) = a.causes.first() {
-                    if ui.add(egui::Button::new(RichText::new(tr!("Ignorer {x}", x = c.nom)).size(12.5))).on_hover_text(tr!("Plus aucune alerte ni fuite pour cette appli (réglable plus bas)")).clicked() {
-                        acts.push(Action::IgnoreApp(c.nom.clone()));
-                    }
+                if let Some(c) = a.causes.first()
+                    && ui.add(egui::Button::new(RichText::new(tr!("Ignorer {x}", x = c.nom)).size(12.5))).on_hover_text(tr!("Plus aucune alerte ni fuite pour cette appli (réglable plus bas)")).clicked()
+                {
+                    acts.push(Action::IgnoreApp(c.nom.clone()));
                 }
                 if ui.add(egui::Button::new(RichText::new(tr!("Fermer l’alerte")).size(12.5))).clicked() {
                     acts.push(Action::DismissAlert(i));
