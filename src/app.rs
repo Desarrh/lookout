@@ -107,6 +107,8 @@ pub struct Settings {
     pub apparence: socle::theme::Apparence,
     /// raccourcis modifiés (id → texte de `Raccourci::texte`, null = aucun) ; absent = défaut
     pub raccourcis: std::collections::BTreeMap<String, Option<String>>,
+    /// mises à jour (vérification automatique, dernière vérification)
+    pub maj: socle::ui::maj::Reglages,
     /// surveillance : applis ignorées (noms d'exe), pour les fuites comme pour les alertes
     pub surv_ignore: Vec<String>,
     pub fuites_on: bool,
@@ -147,6 +149,7 @@ impl Default for Settings {
             langue: String::new(),
             apparence: Default::default(),
             raccourcis: Default::default(),
+            maj: Default::default(),
             surv_ignore: Vec::new(),
             fuites_on: true,
             alerte_ram: 90,
@@ -156,6 +159,9 @@ impl Default for Settings {
         }
     }
 }
+
+/// Mises à jour : releases de `Desarrh/lookout`, zip « windows-x64 » contenant `Lookout.exe`.
+pub const UPDATER: socle::update::Updater = socle::update::Updater { repo: "Desarrh/lookout", current: env!("CARGO_PKG_VERSION"), asset_suffix: "windows-x64.zip", exe_name: Some("Lookout.exe") };
 
 /// Nom de l'appli pour cette session (`%APPDATA%\<nom>`, `%LOCALAPPDATA%\<nom>`, crash, instance) :
 /// « Lookout », ou « Vigie » tant que l'ancienne instance tourne ou que la copie a échoué.
@@ -426,6 +432,10 @@ pub struct App {
     pub alertes: crate::alertes::Alertes,
     /// une alerte vient d'apparaître : faire clignoter la barre des tâches (jamais de focus pris)
     pub attention: bool,
+    /// mises à jour : recherche, installation, bloc, pastille, bandeau (socle)
+    pub maj: socle::ui::maj::MiseAJour,
+    /// Copper ne doit pas fermer Lookout tant qu'un travail sur des processus est en cours
+    occupe: Option<socle::copper::Occupe>,
     releve_saved: std::time::Instant,
 }
 
@@ -594,6 +604,8 @@ impl App {
             suivi: Default::default(),
             alertes: Default::default(),
             attention: false,
+            maj: socle::ui::maj::MiseAJour::new(UPDATER, s.maj.clone()),
+            occupe: None,
             releve_saved: std::time::Instant::now(),
             s,
         }
@@ -607,6 +619,14 @@ impl App {
 
     /// Début d'image : fond prêt, thème de Windows suivi, palette du moment.
     pub fn debut_image(&mut self, ctx: &egui::Context) {
+        if self.maj.debut(ctx) {
+            self.s.maj = self.maj.reglages.clone();
+            self.s.save();
+        }
+        // « occupé » tant qu'un nettoyage ou le mode jeu travaille sur des processus
+        if (self.busy > 0) != self.occupe.is_some() {
+            self.occupe = (self.busy > 0).then(socle::copper::Occupe::nouveau);
+        }
         self.hab.debut(ctx);
         self.pal = *self.hab.palette();
     }
@@ -817,6 +837,13 @@ impl App {
         }
         if crate::demo::enabled() && self.suivi.fuites.is_empty() && self.alertes.histo.is_empty() {
             crate::demo::surveillance(now, &snap.procs, &mut self.suivi, &mut self.alertes);
+            // captures : VIGIE_MAJ=dispo (pastille) ou encours (bandeau d'avancement), version inventée
+            if let Some(m) = std::env::var_os("VIGIE_MAJ") {
+                use socle::update::{Etape, Etat, Release};
+                let r = Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: String::new(), notes: String::new(), sha256: String::new() };
+                let etat = if m == "encours" { Etat::EnCours { etape: Etape::Telechargement, part: 0.4 } } else { Etat::Repos };
+                self.maj.montrer(Some(r), etat, false);
+            }
         }
         let t = &snap.totals;
         let ram = t.mem_used as f32 / t.mem_total.max(1) as f32 * 100.0;

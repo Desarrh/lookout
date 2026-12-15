@@ -525,3 +525,6 @@ Pas d’alerte pendant un jeu ni une appli en plein écran : elle est montrée e
 Coût du suivi : {c} ms toutes les 3 min = Tracking cost: {c} ms every 3 min
 « {x} » ne sera plus signalé = "{x}" won't be reported again
 Processus / Chasseur / Performances / Démarrage / Surveillance (aussi Ctrl+Maj+P / F / G / D) = Processes / Hunter / Performance / Startup / Watch (also Ctrl+Shift+P / F / G / D)
+
+# --- Mise à jour ---
+Mettre à jour ({v}) = Update ({v})

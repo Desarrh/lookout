@@ -77,6 +77,8 @@ un jeu ou une appli en plein écran (l'alerte est montrée ensuite). Tous les se
 
 **Performances** — historique CPU, mémoire (engagée, en veille), GPU, disque, réseau ; plus gros consommateurs.
 
+**Mises à jour** — pastille « vX.Y.Z » dans la barre du haut quand une version existe (un clic installe et relance), bloc dans la fenêtre Apparence (vérification une fois par jour, « Rechercher », « Tout mettre à jour » si Lookout vient de Copper). La nouvelle version est essayée : si elle plante, l'ancienne revient. `Vigie.exe` (ancien nom, cible du remplacement du Gestionnaire des tâches) reste une copie exacte de `Lookout.exe`.
+
 **Avant de jouer** (colonne de droite du chasseur, Ctrl+G ; confirmation avant de lancer) — chasse les fantômes sûrs, met en veille les apps en arrière-plan
 (navigateur, Spotify… ; ni Discord, ni Steam, ni la fenêtre au premier plan), vide la mémoire en veille (admin), passe en
 « Performances élevées » sauf si le plan actif est déjà au maximum (Ultimate…). « Quitter » restaure le plan précédent.
@@ -182,6 +184,7 @@ Lookout is a very light Windows task manager written in Rust, with a built-in **
 - **Appearance (⋯ menu or Ctrl+K):** dark, light, or match Windows; background image and glass opacity down to 0%.
 - **Flight recorder:** hover a performance graph to see the top five processes at that moment.
 - **Leaks and alerts (Ctrl+5):** spots a process whose memory keeps climbing for hours (+X MB in Y h, with its curve) and warns when total RAM or CPU stays too high, naming the cause and offering an action. Nothing is ever done automatically, protected processes are never offered for closing, and alerts stay silent while you game.
+- **Updates:** a "vX.Y.Z" pill appears in the top bar when a newer version exists (one click installs and restarts); the new version is tried first and the old one comes back if it crashes.
 - **Startup apps:** see how much RAM each one uses and turn it off without uninstalling it.
 
 Lookout renders on the CPU, so it never wakes your graphics card while you play. It uses about 37 MB of RAM with the window open and 13 MB when minimized.

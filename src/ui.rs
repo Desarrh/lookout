@@ -163,6 +163,14 @@ impl App {
             chasse::verre(ui, &self.hab, rp, rayon);
             self.draw_avant_jeu(ui, rp);
         }
+        // avancement ou erreur d'une mise à jour, en bas de la fenêtre (rien au repos)
+        {
+            let largeur = (m.width() - 48.0).max(200.0);
+            egui::Area::new(egui::Id::new("maj-bandeau")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -(marge + 30.0))).show(ui.ctx(), |ui| {
+                ui.set_width(largeur);
+                self.maj.bandeau(ui, &p);
+            });
+        }
         let _ = p;
         self.draw_confirm(ui);
         self.draw_palette(ui);
@@ -207,6 +215,7 @@ impl App {
             self.palette.open();
         }
         let mut xr = x1 - 52.0 - 10.0 - 18.0;
+        let maj_visible = self.maj.disponible().is_some();
         let bouton = |ui: &mut Ui, xc: f32, icon: Icon, c: Option<Color32>, tip: &str| -> egui::Response {
             let r = Rect::from_center_size(pos2(xc, ny), vec2(28.0, 28.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
@@ -219,6 +228,13 @@ impl App {
         let more = bouton(ui, xr, Icon::More, None, tr!("Plus d’options"));
         self.draw_more_menu(&more);
         xr -= 32.0;
+        // pastille de mise à jour : un clic installe
+        if maj_visible {
+            let r = Rect::from_min_max(pos2(xr - 100.0, ny - 12.0), pos2(xr + 14.0, ny + 12.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+            self.maj.pastille(&mut child, &p);
+            xr -= 104.0;
+        }
         if !jeu {
             let (c, tip) = if self.game_active { (Some(p.live), tr!("Mode jeu actif · Quitter").to_string()) } else { (None, self.bulle(tr!("Avant de jouer"), "game")) };
             if bouton(ui, xr, Icon::Gamepad, c, &tip).clicked() {
@@ -295,6 +311,12 @@ impl App {
             ui.set_min_width(300.0);
             if ui.button(tr!("Palette de commandes…   Ctrl+K")).clicked() {
                 self.palette.open();
+                ui.close();
+            }
+            if let Some(v) = self.maj.disponible().map(|r| r.tag.clone())
+                && ui.button(tr!("Mettre à jour ({v})", v = v)).clicked()
+            {
+                self.maj.installer(ui.ctx());
                 ui.close();
             }
             if ui.button(tr!("Apparence…")).clicked() {
@@ -1323,7 +1345,11 @@ impl App {
         let mut open = true;
         // deux colonnes (fond | texte, disposition, nuit, thèmes) : une seule dépasse la fenêtre
         let l = 380.0 * self.k();
+        let p = self.pal;
         egui::Window::new(tr!("Apparence")).open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(&ctx, |ui| {
+            ui.set_max_width(2.0 * l + 24.0);
+            self.maj.bloc(ui, &p);
+            ui.separator();
             ui.horizontal_top(|ui| {
                 let a = ui.vertical(|ui| {
                     ui.set_width(l);

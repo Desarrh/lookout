@@ -26,6 +26,7 @@ mod winfo;
 pub static TEST_PROCESSUS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -43,7 +44,7 @@ struct Gfx {
     egui: egui_winit::State,
     _context: softbuffer::Context<Rc<Window>>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
-    renderer: EguiSoftwareRender,
+    renderer: Rc<RefCell<EguiSoftwareRender>>,
 }
 
 enum UserEvent {
@@ -52,6 +53,8 @@ enum UserEvent {
     Front,
     /// nouvelle mesure arrivée
     Sample,
+    /// Copper demande la fermeture (mise à jour) : enregistrer et quitter vraiment
+    Quit,
 }
 
 struct Runner {
@@ -60,6 +63,8 @@ struct Runner {
     app: Option<app::App>,
     settings: Option<app::Settings>,
     next_repaint: Option<Instant>,
+    /// la première image est affichée : la nouvelle version (après mise à jour) est confirmée
+    confirmee: bool,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
 }
 
@@ -97,9 +102,19 @@ impl Runner {
         {
             let px: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut buf[..]);
             let mut target = BufferMutRef::new(px, w.get() as usize, h.get() as usize);
-            gfx.renderer.render(&mut target, &prims, &out.textures_delta, out.pixels_per_point);
+            gfx.renderer.borrow_mut().render(&mut target, &prims, &out.textures_delta, out.pixels_per_point);
         }
         let _ = buf.present();
+        // mise à jour : la nouvelle version tourne (fin de l'essai) ; les copies (Vigie.exe) la rejoignent, hors du fil de la fenêtre
+        if !self.confirmee {
+            self.confirmee = true;
+            if socle::update::confirm_started() {
+                std::thread::spawn(|| socle::update::accorder_copies(&["Lookout.exe", "Vigie.exe"]));
+            }
+        }
+        if app.maj.terminee() {
+            let _ = self.proxy.send_event(UserEvent::Quit);
+        }
         app.last_frame_ms = t0.elapsed().as_secs_f32() * 1000.0;
         if trace_images() {
             if let Some(d) = DEPART.get() {
@@ -168,7 +183,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         let context = softbuffer::Context::new(window.clone()).expect("softbuffer");
         let surface = softbuffer::Surface::new(&context, window.clone()).expect("surface");
         let egui = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &*window, Some(window.scale_factor() as f32), None, Some(8192));
-        let renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let renderer = Rc::new(RefCell::new(EguiSoftwareRender::new(ColorFieldOrder::Bgra)));
         if self.app.is_none() {
             let s = self.settings.take().unwrap_or_default();
             let mut a = app::App::new(&self.ctx, s);
@@ -187,6 +202,13 @@ impl ApplicationHandler<UserEvent> for Runner {
             if let Ok(h) = window.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     app.hab.set_fenetre(w.hwnd.get());
+                    // déplacement fluide : le fond est redessiné avant que la fenêtre ne bouge, sans refaire l'interface
+                    let r = renderer.clone();
+                    app.hab.suivre(move |px, w, h| {
+                        if let Ok(mut r) = r.try_borrow_mut() {
+                            r.blit_canvas_to_buffer(&mut BufferMutRef::new(bytemuck::cast_slice_mut(px), w, h));
+                        }
+                    });
                 }
             }
         }
@@ -231,8 +253,13 @@ impl ApplicationHandler<UserEvent> for Runner {
         }
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
         let t = match ev {
+            UserEvent::Quit => {
+                self.save();
+                el.exit();
+                return;
+            }
             UserEvent::RepaintAt(t) => t,
             UserEvent::Sample => {
                 // réduite : on traite la mesure sans dessiner ; sinon une image normale
@@ -601,6 +628,65 @@ fn init_langue(choix: &str) {
     socle::i18n::init(&[("en", include_str!("../lang/en.txt"))], choix);
 }
 
+/// Vraie mise à jour, dans un dossier isolé (à lancer à la main, après la publication d'une release :
+/// `LOOKOUT_ESSAI_ATTENDU=<sha256 de Lookout.exe publié> cargo test --release essai_mise_a_jour -- --ignored --nocapture`).
+/// L'exe de test, copié sous le nom de l'appli, se remplace par la release publiée ; le résultat est
+/// ensuite lancé sans fenêtre visible, avec des réglages et un APPDATA jetables.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn essai_mise_a_jour() {
+    use std::process::Command;
+    let sha = |p: &std::path::Path| {
+        let o = Command::new("certutil").arg("-hashfile").arg(p).arg("SHA256").output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().nth(1).unwrap_or("").replace(' ', "").to_lowercase()
+    };
+    let attendu = std::env::var("LOOKOUT_ESSAI_ATTENDU").unwrap_or_default().to_lowercase();
+    // on part de chacun des deux noms : l'autre doit finir identique
+    for (nom, autre) in [("Lookout.exe", "Vigie.exe"), ("Vigie.exe", "Lookout.exe")] {
+        let dir = std::env::temp_dir().join(format!("lookout-essai-maj-{}", nom.trim_end_matches(".exe")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("appdata")).unwrap();
+        let me = std::env::current_exe().unwrap();
+        for n in [nom, autre] {
+            std::fs::copy(&me, dir.join(n)).unwrap();
+        }
+        // 1. l'exe de test se met à jour tout seul
+        let st = Command::new(dir.join(nom)).args(["essai_mise_a_jour_interne", "--ignored", "--exact", "--nocapture"]).env("LOOKOUT_ESSAI", "interne").status().unwrap();
+        assert!(st.success(), "mise à jour interne échouée ({nom})");
+        let nouveau = sha(&dir.join(nom));
+        eprintln!("{nom} après mise à jour : {nouveau}");
+        if !attendu.is_empty() {
+            assert_eq!(nouveau, attendu, "l'exe obtenu n'est pas celui de la release ({nom})");
+        }
+        // 2. la nouvelle version tourne, sans fenêtre visible ni donnée de l'utilisateur
+        let mut enfant = Command::new(dir.join(nom)).arg("--apres-maj").env("SOCLE_TEST", "1").env("APPDATA", dir.join("appdata")).env("LOCALAPPDATA", dir.join("appdata")).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(12));
+        assert!(enfant.try_wait().unwrap().is_none(), "la nouvelle version s'est arrêtée ({nom})");
+        let essai = dir.join(format!("{nom}.essai"));
+        assert!(!essai.exists(), "le témoin d'essai devrait avoir disparu ({nom})");
+        let copie = sha(&dir.join(autre));
+        let _ = enfant.kill();
+        let _ = enfant.wait();
+        assert_eq!(copie, nouveau, "{autre} devrait être une copie exacte de {nom}");
+        eprintln!("OK {nom} -> {autre} identiques : {copie}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn essai_mise_a_jour_interne() {
+    if std::env::var_os("LOOKOUT_ESSAI").is_none() {
+        return;
+    }
+    let u = socle::update::Updater { current: "0.0.1", ..app::UPDATER };
+    let r = u.check().expect("recherche").expect("une release plus récente que 0.0.1");
+    eprintln!("installation de {}", r.tag);
+    u.install(&r, &|_| {}).expect("installation");
+}
+
 #[cfg(test)]
 #[test]
 fn anglais_complet() {
@@ -622,7 +708,7 @@ static DEPART: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn main() {
     DEPART.get_or_init(Instant::now);
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = socle::update::arguments();
     // ancien nom « Vigie » : réglages et journal déplacés vers « Lookout » avant toute lecture
     const CLI: &[&str] = &["--pause-projet", "--reveil-projet", "--etat-projets", "--set-taskmgr", "--avant-jeu", "--apres-jeu", "--etat-dev", "--memoire-jeu", "--memoire-jeu-dossier", "--couper-dev"];
     let cli = args.iter().any(|a| CLI.contains(&a.as_str()));
@@ -693,6 +779,12 @@ fn main() {
         }
         std::process::exit(capture_offscreen(&path));
     }
+    // mise à jour : retour arrière en cas de plantage de la nouvelle version, essai, nettoyage
+    socle::update::rollback_on_panic();
+    if socle::update::startup() == socle::update::Startup::RolledBack {
+        return;
+    }
+    socle::update::cleanup_old();
     // Instance unique (socle : mutex + tube nommé) : une 2e instance ramène la fenêtre.
     // Pas en test (règle n°0) ni juste après une élévation (l'ancienne instance se ferme).
     let mut instance = None;
@@ -716,10 +808,17 @@ fn main() {
     }
     let settings = app::Settings::load();
     init_langue(&settings.langue);
+    // Copper : « Tout mettre à jour » demande la fermeture ; on enregistre et on quitte, sans question
+    {
+        let p = proxy_app.clone();
+        socle::copper::ecouter(move || {
+            let _ = p.send_event(UserEvent::Quit);
+        });
+    }
     let ctx = egui::Context::default();
     ctx.set_request_repaint_callback(move |info| {
         let _ = proxy.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), next_repaint: None, proxy: proxy_app };
+    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), next_repaint: None, confirmee: false, proxy: proxy_app };
     let _ = event_loop.run_app(&mut runner);
 }
