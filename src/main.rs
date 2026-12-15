@@ -53,6 +53,8 @@ enum UserEvent {
     Front,
     /// nouvelle mesure arrivée
     Sample,
+    /// l'installation d'une mise à jour a changé d'état : fenêtre réduite, aucune image ne la verrait
+    Maj,
     /// Copper demande la fermeture (mise à jour) : enregistrer et quitter vraiment
     Quit,
 }
@@ -196,6 +198,12 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
             self.app = Some(a);
         }
+        if let Some(app) = self.app.as_mut() {
+            let px = self.proxy.clone();
+            app.maj.reveiller_par(move || {
+                let _ = px.send_event(UserEvent::Maj);
+            });
+        }
         // fond « Windows » du socle : le vrai fond d'écran à sa vraie place (sans cela, il reste étiré)
         if let Some(app) = self.app.as_mut() {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -258,6 +266,16 @@ impl ApplicationHandler<UserEvent> for Runner {
             UserEvent::Quit => {
                 self.save();
                 el.exit();
+                return;
+            }
+            UserEvent::Maj => {
+                // la nouvelle version tourne : quitter même sans dessiner (fenêtre réduite)
+                if self.app.as_ref().is_some_and(|a| a.maj.terminee()) {
+                    self.save();
+                    el.exit();
+                } else if let Some(g) = &self.gfx {
+                    g.window.request_redraw();
+                }
                 return;
             }
             UserEvent::RepaintAt(t) => t,
