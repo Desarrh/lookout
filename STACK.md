@@ -271,6 +271,8 @@ Objectifs de DIRECTION.md §2 :
 
 **v0.3.0 (socle v0.3.0, rien de personnalisé)**, même méthode, machine chargée à ~90 % par d'autres applis : première image 147 ms contre 201 ms (8 essais alternés, bruit de ±150 ms) ; CPU au repos 1 062 à 1 188 ms / 30 s contre 1 047 à 1 281 ms (0.2.4, mêmes essais) ; RAM privée 39,3 à 39,9 Mo contre 38,5 à 39,5 Mo ; exe 11,0 Mo (+0,4 Mo).
 
+**Vague 3 (pas encore publiée) contre v0.9.4**, deux exemplaires de chaque en même temps, ~445 processus, machine à 100 % : CPU au repos fenêtre ouverte 1 984 à 2 000 ms / 40 s contre 2 094 à 2 281 ; RAM privée 38,8 à 39,0 Mo contre 38,8 à 39,1 ; réduite 125 à 141 ms / 40 s contre 125, 15,3 Mo contre 15,3. Mémoire vidéo pendant un plein écran : +0,4 ms par mesure de 10 s. Exe 13,0 Mo contre 12,6.
+
 Exe : ~10,6 Mo depuis la v0.2.0 (~5,9 Mo avant). La police emoji, retirée depuis le socle v0.1.3, coûtait 13 Mo.
 
 ## 8. Intégrations
