@@ -1606,7 +1606,7 @@ mod tests {
                 gpu: 0.0,
                 gpu_mem: 0,
                 window: None,
-                ports: Arc::from(vec![crate::sys::Port { tcp: true, port: 5000 + i as u16, local_only: true }]),
+                ports: Arc::from(vec![crate::sys::Port { tcp: true, port: 5000 + i as u16, local_only: true, toutes: false }]),
                 idle_secs: 0.0,
                 age_secs: 0.0,
                 idle_min: false,

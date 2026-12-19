@@ -109,6 +109,8 @@ Le Gestionnaire des tâches de Windows montre ce qui tourne, mais il ne dit pas 
 | `qol.rs` | Projets (V2), pics des jeux (V3), boîte noire (V4), chaîne d'ancêtres intouchables (`ancestors`) |
 | `travail.rs` | Actions longues sur un thread (chasse, mode jeu, fin du mode jeu) ; état du mode jeu (`mode-jeu.json`) |
 | `cli.rs` | Commandes sans fenêtre pour Ultimate : `--etat-dev`, `--couper-dev`, réveil des apps endormies |
+| `origine.rs` | « Pourquoi ça tourne ? » : ancêtres, source (service, tâche planifiée par `schtasks /query /xml`, démarrage, terminal, éditeur, agent IA, Docker), dossier de travail (PEB, jamais lu dans un jeu), projet, branche git, outil de dev. À la demande, jamais à la mesure |
+| `agent.rs` | Sortie JSON en lecture seule : `--port`, `--pourquoi`, `--qui-utilise` (Restart Manager) ; secrets évidents masqués |
 | `startup.rs` | Apps au démarrage : clés Run, dossiers Démarrage, activation via `StartupApproved`, RAM actuelle |
 | `docker.rs` | Thread Docker : `docker ps` / `docker stats` toutes les 20 s si `com.docker.backend.exe` tourne |
 | `journal.rs` | Journal des nettoyages (JSONL) et relevé d'inactivité entre deux sessions |
@@ -181,9 +183,10 @@ Les tests écrivent leurs données sous `C:\Dev\vigie\target\` avec `VIGIE_DATA_
 | `--etat-dev` | Serveurs de dev, Docker, WSL (~20–30 ms) | `{"v":1,"items":[{kind,label,pids,ram_mo,cle,ports,projet}],"total_mo","ms"}` | non |
 | `--couper-dev [--serveurs] [--docker] [--wsl] [--seulement c1,c2] [--json]` | Arrête ce qui est demandé ; avec `--seulement`, uniquement les clés `cle` renvoyées par `--etat-dev` (`pid:ctime` vérifié, `docker`, `wsl`) | résumé d'une ligne, ou JSON ; code 2 en cas d'erreur | non (ce qui demande l'admin est sauté et signalé) |
 | `--memoire-jeu <exe ou dossier>` | Pic de RAM connu du jeu (le plus gros exe sous un dossier), manque actuel | `{"v":1,"connu","nom","exe","chemin","pic_mo","disponible_mo","manque_mo"}` | non |
+| `--port <n>`, `--pourquoi <pid>`, `--qui-utilise <chemin>` (`--json`) | Pour assistants IA et scripts, lecture seule ([docs/agents.md](docs/agents.md)) ; un dossier est borné à 5 000 fichiers et 5 s | une ligne JSON ; code 0 trouvé, 1 rien, 2 demande invalide, 3 incomplet | non |
 | `--set-taskmgr on\|off` | Instance élevée éphémère : copie et clé IFEO | — | oui |
 
-- **Marqueur `VigieCli`** : `build.rs` est la source de vérité. La ressource de version de l'exe liste les commandes comprises (aujourd'hui `avant-jeu apres-jeu etat-dev couper-dev memoire-jeu memoire-jeu-dossier couper-dev-seulement pause-projet reveil-projet etat-projets`). Ultimate la lit avant d'appeler une commande. Toute nouvelle commande y est ajoutée.
+- **Marqueur `VigieCli`** : `build.rs` est la source de vérité. La ressource de version de l'exe liste les commandes comprises (aujourd'hui `avant-jeu apres-jeu etat-dev couper-dev memoire-jeu memoire-jeu-dossier couper-dev-seulement pause-projet reveil-projet etat-projets port pourquoi qui-utilise`). Ultimate la lit avant d'appeler une commande. Toute nouvelle commande y est ajoutée.
 - **Qui peut appeler** : tout processus de la session de l'utilisateur, avec ses propres droits. Ces commandes ne donnent aucun droit de plus que ceux qu'il a déjà (terminer ses propres processus). Ce sont les intouchables du §1 qui limitent les dégâts d'un appel non désiré.
 
 ### Élévation et Gestionnaire des tâches

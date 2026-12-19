@@ -1,6 +1,6 @@
 [package]
 name = "vigie"
-version = "0.9.4"
+version = "0.9.5"
 edition = "2024"
 description = "Lightweight Windows task manager with a ghost-RAM hunter"
 license = "GPL-3.0-or-later"
@@ -29,6 +29,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_UI_Shell", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Performance",
   "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_Graphics_Gdi",
   "Win32_Graphics_Dwm", "Win32_System_Memory", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_System_RemoteDesktop", "Win32_System_Environment",
+  "Win32_System_Services", "Win32_System_RestartManager", "Win32_System_Diagnostics_Debug",
 ] }
 
 [profile.dev.package."*"]

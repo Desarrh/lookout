@@ -146,8 +146,8 @@ fn is_ai_agent(p: &Proc) -> bool {
 /// Agent IA ou outil d'éditeur qu'il ne faut jamais tuer ni endormir : Claude Code, Claude,
 /// Copilot, Codex. Même règle dans le chasseur, la sieste de projet et `--couper-dev`.
 pub fn is_ai_cmd(cmd: &str) -> bool {
-    let c = cmd.to_ascii_lowercase();
-    ["@anthropic-ai", "claude-code", r"\claude.exe", "copilot-language-server", "github.copilot", "@openai/codex", r"\codex.exe"].iter().any(|m| c.contains(m))
+    let c = cmd.to_ascii_lowercase().replace('/', "\\");
+    ["@anthropic-ai", "claude-code", r"\claude.exe", "copilot-language-server", "github.copilot", r"@openai\codex", r"\codex.exe"].iter().any(|m| c.contains(m))
 }
 
 pub fn is_docker_name(lower: &str) -> bool {
@@ -661,7 +661,7 @@ mod tests {
     }
 
     fn port(p: u16) -> Arc<[Port]> {
-        Arc::from(vec![Port { tcp: true, port: p, local_only: true }])
+        Arc::from(vec![Port { tcp: true, port: p, local_only: true, toutes: false }])
     }
 
     #[test]

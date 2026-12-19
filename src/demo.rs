@@ -135,7 +135,7 @@ fn snapshot(t: u64) -> Snapshot {
                 gpu: if name == "starfall.exe" { 62.0 + 10.0 * noise(7, t) } else if name == "browser.exe" && cmd.contains("gpu") { 3.0 * wave } else { 0.0 },
                 gpu_mem: if name == "starfall.exe" { 3 * GB } else { 0 },
                 window: s(win),
-                ports: ports.iter().map(|&port| Port { tcp: true, port, local_only: true }).collect(),
+                ports: ports.iter().map(|&port| Port { tcp: true, port, local_only: true, toutes: false }).collect(),
                 idle_secs: idle,
                 age_secs: (30_000 - pid) as f32,
                 idle_min: false,

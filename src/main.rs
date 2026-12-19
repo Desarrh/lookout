@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(deprecated)]
 
+mod agent;
 mod alertes;
 mod app;
 mod chasse;
@@ -10,6 +11,7 @@ mod fuites;
 mod docker;
 mod hunter;
 mod journal;
+mod origine;
 mod pdh;
 mod qol;
 mod sampler;
@@ -727,6 +729,10 @@ static DEPART: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 fn main() {
     DEPART.get_or_init(Instant::now);
     let args: Vec<String> = socle::update::arguments();
+    // pour assistants IA et scripts : lecture seule, avant toute lecture ou migration des réglages
+    if let Some(code) = agent::commande(&args) {
+        std::process::exit(code);
+    }
     // ancien nom « Vigie » : réglages et journal déplacés vers « Lookout » avant toute lecture
     const CLI: &[&str] = &["--pause-projet", "--reveil-projet", "--etat-projets", "--set-taskmgr", "--avant-jeu", "--apres-jeu", "--etat-dev", "--memoire-jeu", "--memoire-jeu-dossier", "--couper-dev"];
     let cli = args.iter().any(|a| CLI.contains(&a.as_str()));

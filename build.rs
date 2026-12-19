@@ -8,7 +8,7 @@ fn main() {
             .set("FileDescription", "Lookout")
             // Commandes sans fenêtre comprises par cet exe (lu par Ultimate avant d'appeler --etat-dev…).
             // Ajouter ici toute nouvelle commande sans fenêtre.
-            .set("VigieCli", "avant-jeu apres-jeu etat-dev couper-dev memoire-jeu memoire-jeu-dossier couper-dev-seulement pause-projet reveil-projet etat-projets")
+            .set("VigieCli", "avant-jeu apres-jeu etat-dev couper-dev memoire-jeu memoire-jeu-dossier couper-dev-seulement pause-projet reveil-projet etat-projets port pourquoi qui-utilise")
             .set("ProductName", "Lookout")
             .set("InternalName", "lookout")
             .set("OriginalFilename", "Lookout.exe")

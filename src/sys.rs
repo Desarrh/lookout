@@ -257,6 +257,102 @@ pub fn process_cmdline(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(s))
 }
 
+/// Dossier de travail d'un processus, lu dans ses paramètres (PEB, 64 bits). `None` si Windows refuse.
+pub fn process_cwd(pid: u32) -> Option<String> {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    let h = open(pid, th::PROCESS_QUERY_LIMITED_INFORMATION | th::PROCESS_VM_READ)?;
+    let lire = |adr: usize, buf: &mut [u8]| adr != 0 && unsafe { ReadProcessMemory(h.0, adr as *const c_void, buf.as_mut_ptr().cast(), buf.len(), std::ptr::null_mut()) } != 0;
+    let mot = |adr: usize| {
+        let mut b = [0u8; 8];
+        lire(adr, &mut b).then(|| usize::from_le_bytes(b))
+    };
+    // PROCESS_BASIC_INFORMATION : le 2e mot est l'adresse du PEB
+    let mut pbi = [0usize; 6];
+    if unsafe { NtQueryInformationProcess(h.0, 0, pbi.as_mut_ptr().cast(), std::mem::size_of_val(&pbi) as u32, std::ptr::null_mut()) } < 0 {
+        return None;
+    }
+    // PEB + 0x20 : ProcessParameters ; + 0x38 : CurrentDirectory.DosPath (UNICODE_STRING)
+    let params = mot(pbi[1].checked_add(0x20)?)?;
+    let octets = (mot(params.checked_add(0x38)?)? & 0xFFFF) & !1;
+    let mut b = vec![0u8; octets];
+    if octets == 0 || !lire(mot(params.checked_add(0x40)?)?, &mut b) {
+        return None;
+    }
+    let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Some(String::from_utf16_lossy(&w))
+}
+
+/// Secondes écoulées depuis une date de création du noyau.
+pub fn age_secs(create_time: i64) -> u64 {
+    let mut f = FILETIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut f) };
+    ((ft(f) as i64 - create_time).max(0) / 10_000_000) as u64
+}
+
+/// PID → services Windows qu'il héberge (lecture seule, sans admin).
+pub fn services() -> HashMap<u32, Vec<String>> {
+    use windows_sys::Win32::System::Services::*;
+    let mut out: HashMap<u32, Vec<String>> = HashMap::new();
+    let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ENUMERATE_SERVICE) };
+    if scm.is_null() {
+        return out;
+    }
+    // u64 : tampon aligné pour les structures ; 256 Ko = le maximum accepté par l'API
+    let mut buf = vec![0u64; 32 * 1024];
+    let mut reprise = 0u32;
+    loop {
+        let (mut manque, mut n) = (0u32, 0u32);
+        let ok = unsafe { EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut manque, &mut n, &mut reprise, std::ptr::null()) };
+        for i in 0..n as usize {
+            // SAFETY : Windows a écrit `n` structures au début du tampon, les noms à la suite
+            let e = unsafe { &*buf.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>().add(i) };
+            let mut l = 0;
+            while unsafe { *e.lpServiceName.add(l) } != 0 {
+                l += 1;
+            }
+            let nom = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(e.lpServiceName, l) });
+            out.entry(e.ServiceStatusProcess.dwProcessId).or_default().push(nom);
+        }
+        if ok != 0 || n == 0 || reprise == 0 {
+            break;
+        }
+    }
+    unsafe { CloseServiceHandle(scm) };
+    out.remove(&0);
+    out
+}
+
+/// Processus qui tiennent ces fichiers ouverts : (PID, date de création). Restart Manager, sans admin ;
+/// on ne fait que lire la liste, rien n'est fermé ni redémarré.
+pub fn utilisateurs_de(fichiers: &[std::path::PathBuf]) -> Result<Vec<(u32, i64)>, u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::RestartManager::*;
+    let (mut session, mut cle) = (0u32, [0u16; CCH_RM_SESSION_KEY as usize + 1]);
+    let r = unsafe { RmStartSession(&mut session, 0, cle.as_mut_ptr()) };
+    if r != 0 {
+        return Err(r);
+    }
+    let noms: Vec<Vec<u16>> = fichiers.iter().map(|f| f.as_os_str().encode_wide().chain([0]).collect()).collect();
+    let ptrs: Vec<*const u16> = noms.iter().map(|n| n.as_ptr()).collect();
+    let mut r = unsafe { RmRegisterResources(session, ptrs.len() as u32, ptrs.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null()) };
+    let mut infos: Vec<RM_PROCESS_INFO> = Vec::new();
+    // la liste peut grandir entre deux appels : quelques essais, puis l'erreur 234 (« more data »)
+    for _ in 0..5 {
+        if r != 0 && r != 234 {
+            break;
+        }
+        let (mut besoin, mut n, mut raison) = (0u32, infos.len() as u32, 0u32);
+        r = unsafe { RmGetList(session, &mut besoin, &mut n, infos.as_mut_ptr(), &mut raison) };
+        if r != 234 {
+            infos.truncate(n as usize);
+            break;
+        }
+        infos = vec![unsafe { std::mem::zeroed() }; besoin as usize + 4];
+    }
+    unsafe { RmEndSession(session) };
+    if r != 0 { Err(r) } else { Ok(infos.iter().map(|i| (i.Process.dwProcessId, ft(i.Process.ProcessStartTime) as i64)).collect()) }
+}
+
 // ---------- Fenêtres ----------
 /// pid → titre de sa première fenêtre visible (non masquée par DWM).
 pub fn windows() -> HashMap<u32, String> {
@@ -326,6 +422,8 @@ pub struct Port {
     pub port: u16,
     /// écoute seulement sur la boucle locale (127.0.0.1 / ::1)
     pub local_only: bool,
+    /// écoute sur toutes les interfaces (0.0.0.0 / ::) : joignable depuis le réseau
+    pub toutes: bool,
 }
 
 /// Ports TCP en écoute et UDP ouverts, par processus. Deux appels IP Helper par famille, ~0,2 ms.
@@ -365,25 +463,30 @@ pub fn ports() -> HashMap<u32, Vec<Port>> {
     let port = |v: u32| u16::from_be((v & 0xFFFF) as u16);
     let mut add = |pid: u32, p: Port| {
         let v = map.entry(pid).or_default();
-        if !v.iter().any(|x| x.tcp == p.tcp && x.port == p.port) {
-            v.push(p);
+        match v.iter_mut().find(|x| x.tcp == p.tcp && x.port == p.port) {
+            // même port en IPv4 et IPv6 : « local » seulement si les deux le sont
+            Some(x) => {
+                x.local_only &= p.local_only;
+                x.toutes |= p.toutes;
+            }
+            None => v.push(p),
         }
     };
     // TCP v4 : state, local, lport, remote, rport, pid
     for r in rows(&fetch(false, 2), 24) {
-        add(u(r, 20), Port { tcp: true, port: port(u(r, 8)), local_only: r[4] == 127 });
+        add(u(r, 20), Port { tcp: true, port: port(u(r, 8)), local_only: r[4] == 127, toutes: u(r, 4) == 0 });
     }
     // TCP v6 : addr[16], scope, lport, raddr[16], rscope, rport, state, pid
     for r in rows(&fetch(false, 23), 56) {
         let lo = r[..15].iter().all(|&b| b == 0) && r[15] == 1;
-        add(u(r, 52), Port { tcp: true, port: port(u(r, 20)), local_only: lo });
+        add(u(r, 52), Port { tcp: true, port: port(u(r, 20)), local_only: lo, toutes: r[..16] == [0; 16] });
     }
     for r in rows(&fetch(true, 2), 12) {
-        add(u(r, 8), Port { tcp: false, port: port(u(r, 4)), local_only: r[0] == 127 });
+        add(u(r, 8), Port { tcp: false, port: port(u(r, 4)), local_only: r[0] == 127, toutes: u(r, 0) == 0 });
     }
     for r in rows(&fetch(true, 23), 28) {
         let lo = r[..15].iter().all(|&b| b == 0) && r[15] == 1;
-        add(u(r, 24), Port { tcp: false, port: port(u(r, 20)), local_only: lo });
+        add(u(r, 24), Port { tcp: false, port: port(u(r, 20)), local_only: lo, toutes: r[..16] == [0; 16] });
     }
     for v in map.values_mut() {
         v.sort_by_key(|p| (!p.tcp, p.port));

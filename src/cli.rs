@@ -466,7 +466,7 @@ mod couper_tests {
     }
 
     fn port(p: u16) -> Vec<Port> {
-        vec![Port { tcp: true, port: p, local_only: true }]
+        vec![Port { tcp: true, port: p, local_only: true, toutes: false }]
     }
 
     /// Sélection de --etat-dev / --couper-dev sur une vue factice (rien n'est tué).

@@ -121,6 +121,14 @@ Lookout.exe --couper-dev [--serveurs] [--docker] [--wsl] [--seulement cle1,cle2]
                                  arrête tout (ou ce qui est précisé), sans UAC ; résumé d'une ligne (JSON avec --json)
 ```
 
+Pour un **assistant IA** ou un script ([mode d’emploi](docs/agents.md)), en lecture seule, une ligne JSON :
+
+```
+Lookout.exe --port 5173 --json            qui écoute sur ce port ?
+Lookout.exe --pourquoi 1234 --json        d’où vient ce processus : parents, service, tâche, terminal, projet, branche git ?
+Lookout.exe --qui-utilise "C:\x" --json   qui bloque ce fichier ou ce dossier ?
+```
+
 Exemples :
 
 ```
@@ -188,6 +196,8 @@ Lookout is a very light Windows task manager written in Rust, with a built-in **
 - **Startup apps:** see how much RAM each one uses and turn it off without uninstalling it.
 
 Lookout renders on the CPU, so it never wakes your graphics card while you play. It uses about 37 MB of RAM with the window open and 13 MB when minimized.
+
+**For AI assistants and scripts:** `--port <n>`, `--pourquoi <pid>` (why is it running), and `--qui-utilise <path>` (who is using it) print one line of read-only JSON. See the [guide](docs/agents.md).
 
 Command-line options for other apps (`--avant-jeu`, `--apres-jeu`, `--etat-dev`, `--couper-dev`) are documented [above](#ligne-de-commande-pour-le-launcher); their output is in French.
 

@@ -84,7 +84,7 @@ fn string_values(root: HKEY, path: &str, wow64_32: bool) -> Vec<(String, String)
     out
 }
 
-fn expand(s: &str) -> String {
+pub fn expand(s: &str) -> String {
     use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
     if !s.contains('%') {
         return s.to_string();
