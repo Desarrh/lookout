@@ -113,13 +113,11 @@ fn mo(b: u64) -> u64 {
     (b + (1 << 19)) >> 20
 }
 
-/// `C:\Dev\x\…` dans la ligne de commande → `C:\Dev\x`.
+/// `C:\Dev\x\…` dans la ligne de commande → `C:\Dev\x` (ou le même sous le dossier des projets).
 fn projet(cmd: &str) -> Option<String> {
-    let low = cmd.to_ascii_lowercase(); // même longueur que `cmd` : le découpage reste valide
-    let i = low.find(r"c:\dev\")?;
-    let rest = &cmd[i + 7..];
-    let name: String = rest.chars().take_while(|c| !matches!(c, '\\' | '/' | '"' | ' ')).collect();
-    (!name.is_empty()).then(|| format!(r"C:\Dev\{name}"))
+    static RACINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let r = RACINE.get_or_init(crate::qol::racine_projets);
+    crate::qol::project_of(cmd, r).or_else(|| crate::qol::project_of(cmd, crate::qol::RACINE_HABITUELLE)).map(|(_, d)| d)
 }
 
 fn kind_of(name: &str) -> &'static str {

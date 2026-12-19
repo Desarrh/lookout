@@ -926,12 +926,9 @@ pub fn exe_icon(path: &str, large: bool) -> Option<(usize, usize, Vec<u8>)> {
 }
 
 // ---------- Ouvrir / divers ----------
-/// Files (anciennement Explorateur, C:\Dev\explorateur) s'il est là, sinon l'explorateur de Windows.
+/// Files (anciennement Explorateur) s'il est là, sinon l'explorateur de Windows.
 pub fn find_explorateur() -> Option<std::path::PathBuf> {
-    let r = std::path::Path::new(r"C:\Dev\explorateur");
-    [r.join("dist").join("Files.exe"), r.join("dist").join("Explorateur.exe"), r.join("target").join("release").join("Files.exe"), r.join("target").join("release").join("explorateur.exe")]
-        .into_iter()
-        .find(|p| p.is_file())
+    socle::voisines::trouver(&["explorateur"], &["Files.exe", "Explorateur.exe"])
 }
 
 pub fn open_location(path: &str) {

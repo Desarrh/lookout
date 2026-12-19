@@ -111,6 +111,14 @@ pub fn meme_dossier(a: &str, b: &str) -> bool {
     !n(a).is_empty() && n(a) == n(b)
 }
 
+/// Dossier des projets quand Lookout n'est pas lui-même dans un dossier de projets.
+pub const RACINE_HABITUELLE: &str = r"C:\Dev";
+
+/// Dossier des projets : celui qui contient les applis, où qu'il soit.
+pub fn racine_projets() -> String {
+    socle::voisines::racine().map_or_else(|| RACINE_HABITUELLE.into(), |r| r.to_string_lossy().into_owned())
+}
+
 /// `C:\Dev\x\…` (dans un chemin ou une ligne de commande) → (« x », « C:\Dev\x »).
 pub fn project_of(text: &str, root: &str) -> Option<(String, String)> {
     // ASCII seulement : la position trouvée dans `low` doit rester valable dans `text`
@@ -379,7 +387,7 @@ mod sieste_tests {
             }
         }
         let dir = found.expect("projet du node de test introuvable");
-        assert!(dir.to_lowercase().ends_with(r"\dev\vigie"), "{dir}");
+        assert!(super::meme_dossier(&dir, env!("CARGO_MANIFEST_DIR")), "{dir}");
         // le processus de test lui-même (sous C:\Dev\vigie\target) ne doit pas être dans le projet
         let me = std::process::id();
         assert!(!app.projects.iter().any(|p| p.keys.iter().any(|k| k.pid == me)));

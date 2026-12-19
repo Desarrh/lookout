@@ -145,7 +145,7 @@ impl Default for Settings {
             prev_power: None,
             search_history: Default::default(),
             game_peaks: HashMap::new(),
-            dev_root: r"C:\Dev".into(),
+            dev_root: crate::qol::racine_projets(),
             langue: String::new(),
             apparence: Default::default(),
             raccourcis: Default::default(),
@@ -204,7 +204,12 @@ impl Settings {
         Self::dir().map(|d| d.join("settings.json"))
     }
     pub fn load() -> Settings {
-        Self::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut s: Settings = Self::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // valeur d'office des versions précédentes : suit maintenant le dossier des applis
+        if crate::qol::meme_dossier(&s.dev_root, crate::qol::RACINE_HABITUELLE) {
+            s.dev_root = crate::qol::racine_projets();
+        }
+        s
     }
     pub fn save(&self) {
         if let Some(p) = Self::path() {
