@@ -111,6 +111,8 @@ Le Gestionnaire des tâches de Windows montre ce qui tourne, mais il ne dit pas 
 | `cli.rs` | Commandes sans fenêtre pour Ultimate : `--etat-dev`, `--couper-dev`, réveil des apps endormies |
 | `origine.rs` | « Pourquoi ça tourne ? » : ancêtres, source (service, tâche planifiée par `schtasks /query /xml`, démarrage, terminal, éditeur, agent IA, Docker), dossier de travail (PEB, jamais lu dans un jeu), projet, branche git, outil de dev. À la demande, jamais à la mesure |
 | `agent.rs` | Sortie JSON en lecture seule : `--port`, `--pourquoi`, `--qui-utilise` (Restart Manager) ; secrets évidents masqués |
+| `vue_ports.rs` | Vue Ports (Ctrl+6), section « Pourquoi ça tourne ? » du volet de détails, cache des origines (un fil par demande, jamais à la mesure) |
+| `relance.rs` | Relancer un serveur de dev coupé par Lookout : commande, dossier et ports gardés dans le journal (`relance`), sauf si la commande contient un secret |
 | `startup.rs` | Apps au démarrage : clés Run, dossiers Démarrage, activation via `StartupApproved`, RAM actuelle |
 | `docker.rs` | Thread Docker : `docker ps` / `docker stats` toutes les 20 s si `com.docker.backend.exe` tourne |
 | `journal.rs` | Journal des nettoyages (JSONL) et relevé d'inactivité entre deux sessions |
@@ -126,7 +128,7 @@ Le Gestionnaire des tâches de Windows montre ce qui tourne, mais il ne dit pas 
 ### Régime arrière-plan
 Quand la fenêtre est réduite, ou qu'un jeu ou une vidéo est en plein écran (`SHQueryUserNotificationState`) :
 - une mesure toutes les 10 s (`BACKGROUND_INTERVAL`) ;
-- pas de compteurs PDH (dernières valeurs gardées) ;
+- pas de compteurs PDH (dernières valeurs gardées), sauf la mémoire vidéo, dans sa propre requête (pic des jeux) ;
 - ports une mesure sur trois ;
 - chaque mesure est traitée sans dessiner : pics des jeux, boîte noire et chasseur restent à jour.
 
@@ -135,6 +137,9 @@ Les compteurs PDH sont créés **après** la première mesure (leur initialisati
 ### Flux de données
 - `Snapshot` → `App::on_snapshot` : historiques (120 points), boîte noire, chasseur, projets, suivi des jeux, candidats d'autocomplétion (si les processus ont changé), table RAM du Démarrage (si la vue est ouverte), relevé d'inactivité (toutes les 5 min).
 - Pic d'un jeu (V3) : max(somme de la mémoire résidente privée de l'arbre à l'instant, pic de plage de travail de la racine tenu par le noyau). Deux mesures de mémoire résidente, comparées à la RAM disponible (marge de 10 %).
+- Mémoire vidéo : carte la plus utilisée (PDH), taille totale lue dans le registre (`HardwareInformation.qwMemorySize`, la carte n'est pas réveillée). « Déborde » = au moins 90 % de la mémoire dédiée ET 512 Mo de partagée (~300 Mo au repos, c'est normal). Pic par jeu = dédiée de l'arbre, plus la partagée pendant un débordement ; manque = pic − libre, sans marge.
+- Regroupement par programme : même nom d'exe ; la ligne de groupe a une clé à part (`PID_GROUPE`), remplacée par ses processus dans `targets()`.
+- Mode efficacité : EcoQoS et priorité faible, comme le Gestionnaire des tâches. Règles (`eco_regles`) comparées une fois à l'apparition de chaque processus ; jamais un protégé, un service, un agent IA ni l'appelant (`eco_permis`). L'état reste posé quand Lookout se ferme.
 - `rebuild_rows()` ne tourne que si quelque chose a changé. Les minuscules ne sont calculées qu'une fois par mesure, et seulement si une recherche ou le tri par nom en a besoin.
 - Les actions de l'interface sont empilées (`actions`) puis appliquées après le dessin, comme dans l'Explorateur.
 

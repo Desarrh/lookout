@@ -524,6 +524,29 @@ impl App {
         } else {
             y += 22.0 * k;
         }
+        // mémoire vidéo : même question que pour la RAM, sur une ligne
+        let video = self.snap.as_ref().map(|s| (s.totals.vram_total, s.totals.vram)).filter(|v| v.0 > 0 && self.s.gpu);
+        if let (Some(g), Some((totale, utilisee))) = (jeu.as_ref().filter(|g| g.vram > 0), video) {
+            // le jeu tourne déjà : ce qu'il occupe ne compte pas contre lui
+            let sien: u64 = self.snap.iter().flat_map(|s| &s.procs).filter(|q| q.path.as_deref() == Some(&*g.path)).map(|q| q.gpu_mem).sum();
+            let utilisee = utilisee.saturating_sub(sien);
+            let manque = crate::qol::manque_vram(g.vram, totale, utilisee);
+            // « ça passe » pour la RAM laisse une ligne vide : elle sert
+            if besoin.is_some_and(|b| b <= dispo) {
+                y -= 14.0 * k;
+            }
+            let (t, c) = if manque > 0 {
+                (tr!("Il te manque {s} de mémoire vidéo (pic {p}).", s = go(manque), p = go(g.vram)), p.live)
+            } else {
+                (tr!("Mémoire vidéo : ça passe (pic {p}).", p = go(g.vram)), p.text)
+            };
+            let aide = if g.vram > totale { tr!("Ce jeu veut plus que ta carte ({t}) : baisse la qualité des textures.", t = go(totale)) } else { tr!("{l} libres sur {t}. Ferme un navigateur ou une appli 3D pour en rendre.", l = go(totale.saturating_sub(utilisee)), t = go(totale)) };
+            let l = socle::ui::trunc(ui, &t, f(12.5), c, w);
+            let r = Rect::from_min_size(pos2(x0, y - 4.0 * k - l.size().y / 2.0), l.size());
+            ui.painter().galley(r.min, l, c);
+            ui.interact(r, ui.id().with("vram"), Sense::hover()).on_hover_text(aide);
+            y += 18.0 * k;
+        }
         hl(ui, x0, x1, y, p.border);
         y += 18.0 * k;
 

@@ -236,6 +236,11 @@ pub fn masquer(cmd: &str) -> String {
     out.join(" ")
 }
 
+/// La commande contient-elle un secret évident ?
+pub fn contient_secret(cmd: &str) -> bool {
+    masquer(cmd).contains("***")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -528,3 +528,81 @@ Processus / Chasseur / Performances / Démarrage / Surveillance (aussi Ctrl+Maj+
 
 # --- Mise à jour ---
 Mettre à jour ({v}) = Update ({v})
+
+# --- Why is it running, Ports view, restart ---
+Pourquoi ça tourne ? = Why is it running?
+Recherche… = Looking…
+Service Windows : {x} = Windows service: {x}
+Lancé par une tâche planifiée = Started by a scheduled task
+Lancé par la tâche planifiée {x} = Started by the scheduled task {x}
+Lancé au démarrage de Windows : {x} = Started with Windows: {x}
+Lancé depuis un terminal : {x} = Started from a terminal: {x}
+Lancé depuis un éditeur : {x} = Started from an editor: {x}
+Lancé par un agent IA : {x} = Started by an AI agent: {x}
+Lancé par Docker = Started by Docker
+Lancé par {x} = Started by {x}
+Lancé à la main (bureau ou menu Démarrer) = Started by hand (desktop or Start menu)
+Ce qui l’a lancé n’existe plus = Whatever started it is gone
+Fait partie de Windows = Part of Windows
+Outil = Tool
+Projet = Project
+Branche git = Git branch
+Dossier de travail = Working folder
+{n} serveur de dev en écoute|{n} serveurs de dev en écoute = {n} dev server listening|{n} dev servers listening
+{n} programme écoute sur un port TCP|{n} programmes écoutent sur un port TCP = {n} program is listening on a TCP port|{n} programs are listening on a TCP port
+Montrer tous les programmes = Show every program
+Aucun serveur de dev en cours. = No dev server is running.
++{n} autre|+{n} autres = +{n} more|+{n} more
+Terminer avec tous ses descendants = End it and everything it started
+Voir le processus = Show the process
+depuis {d} = for {d}
+écoute sur 0.0.0.0 = listening on 0.0.0.0
+Les autres appareils du réseau peuvent s’y connecter si le pare-feu le permet. Pour le garder sur ce PC, lance-le sur 127.0.0.1. = Other devices on your network can connect if the firewall allows it. To keep it on this PC, start it on 127.0.0.1.
+orphelin = orphaned
+Ce qui l’a lancé n’existe plus : sans doute un terminal fermé. = Whatever started it is gone, probably a closed terminal.
+branche {b} = branch {b}
+Coupés par Lookout = Ended by Lookout
+Relancer = Restart
+Lookout tourne en administrateur : le serveur le serait aussi. Copie la commande, ou rouvre Lookout normalement. = Lookout is running as administrator, so the server would be too. Copy the command, or reopen Lookout normally.
+Copier la commande = Copy the command
+Relancer rouvre la même commande dans le même dossier, dans un nouveau terminal. Pas restitués : les variables d’environnement de l’ancien terminal, son affichage, et ce que le serveur avait en mémoire. = Restart runs the same command in the same folder, in a new terminal. Not restored: the old terminal's environment variables, its output, and whatever the server had in memory.
+Relance de « {x} »… = Restarting "{x}"…
+« {x} » relancé, sans les variables d’environnement de son ancien terminal = "{x}" restarted, without its old terminal's environment variables
+« {x} » non relancé : {e} = "{x}" was not restarted: {e}
+dossier introuvable : {d} = folder not found: {d}
+programme introuvable : {x} = program not found: {x}
+il s’est arrêté aussitôt (code {c}) = it stopped right away (code {c})
+Vue Ports = Ports view
+Processus / Chasseur / Performances / Démarrage / Surveillance / Ports (aussi Ctrl+Maj+P / F / G / D) = Processes / Hunter / Performance / Startup / Watch / Ports (also Ctrl+Shift+P / F / G / D)
+
+# --- Efficiency mode ---
+Mode efficacité = Efficiency mode
+Comme dans Windows 11 : moins de fréquence et une priorité faible, pour laisser le processeur aux autres = Same as in Windows 11: lower clock speed and low priority, so other apps get the CPU
+Toujours en efficacité pour {x} = Always use efficiency mode for {x}
+Règle gardée, appliquée à chaque lancement tant que Lookout tourne = This rule is saved and applied each time the app starts while Lookout is running
+Jamais sur un processus protégé, système ou un agent IA = Never on protected or system processes, or AI agents
+Processus protégé : le mode efficacité n’y touche pas = Protected process: efficiency mode leaves it alone
+Mode efficacité : {n} processus|Mode efficacité : {n} processus = Efficiency mode: {n} process|Efficiency mode: {n} processes
+Mode efficacité retiré : {n} processus|Mode efficacité retiré : {n} processus = Efficiency mode off: {n} process|Efficiency mode off: {n} processes
+« {x} » toujours en efficacité quand Lookout tourne = "{x}" always in efficiency mode while Lookout is running
+« {x} » : règle d’efficacité retirée = "{x}": efficiency rule removed
+efficacité = efficiency
+
+# --- Video memory ---
+Mémoire vidéo = Video memory
+pleine : {s} débordent dans la RAM = full: {s} spilling into RAM
+partagée avec la RAM {s} = shared with RAM {s}
+dédiée = dedicated
+partagée = shared
++ {s} en RAM = + {s} in RAM
+Mémoire vidéo pleine : {s} débordent dans la RAM, les jeux peuvent saccader = Video memory full: {s} spilling into RAM, games may stutter
+Alerter quand la mémoire vidéo déborde dans la RAM = Alert when video memory spills into RAM
+Il te manque {s} de mémoire vidéo (pic {p}). = You are {s} short of video memory (peak {p}).
+Mémoire vidéo : ça passe (pic {p}). = Video memory: you're good (peak {p}).
+Ce jeu veut plus que ta carte ({t}) : baisse la qualité des textures. = This game wants more than your card has ({t}): lower the texture quality.
+{l} libres sur {t}. Ferme un navigateur ou une appli 3D pour en rendre. = {l} free of {t}. Close a browser or a 3D app to get some back.
+
+# --- Group by program ---
+Regrouper par programme = Group by program
+Ne plus regrouper par programme = Stop grouping by program
+Tout terminer = End all

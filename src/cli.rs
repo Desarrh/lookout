@@ -332,11 +332,15 @@ fn couper_vue(v: &Vue, serv: bool, dock: bool, wsl: bool, seulement: Option<&Has
                 continue;
             }
             let name = v.raw(root).map(|r| r.name.clone()).unwrap_or_default();
+            let mut ports: Vec<u16> = ks.iter().flat_map(|k| v.ports.get(&k.pid).into_iter().flatten().filter(|p| p.tcp).map(|p| p.port)).collect();
+            ports.sort_unstable();
+            ports.dedup();
+            let relance = crate::relance::retenir(root.pid, &name, sys::process_path(root.pid).as_deref(), (v.cmd)(root.pid).as_deref(), ports);
             let (n, b) = tuer_arbre(v, &ks, &mut c);
             if n > 0 {
                 c.serveurs += 1;
                 c.libere += b;
-                recs.push(crate::journal::Rec { t: now, what: "coupé".into(), name, bytes: b });
+                recs.push(crate::journal::Rec { t: now, what: "coupé".into(), name, bytes: b, relance });
             }
         }
     }
@@ -351,7 +355,7 @@ fn couper_vue(v: &Vue, serv: bool, dock: bool, wsl: bool, seulement: Option<&Has
             let _ = sys::run_hidden("wsl.exe", &["--terminate", "docker-desktop"]);
             c.docker = true;
             c.libere += b;
-            recs.push(crate::journal::Rec { t: now, what: "coupé".into(), name: "Docker Desktop".into(), bytes: b });
+            recs.push(crate::journal::Rec { t: now, what: "coupé".into(), name: "Docker Desktop".into(), bytes: b, relance: None });
         }
     }
     if wsl {
@@ -361,7 +365,7 @@ fn couper_vue(v: &Vue, serv: bool, dock: bool, wsl: bool, seulement: Option<&Has
                 Ok(_) => {
                     c.wsl = true;
                     c.libere += vm;
-                    recs.push(crate::journal::Rec { t: now, what: "coupé".into(), name: "WSL".into(), bytes: vm });
+                    recs.push(crate::journal::Rec { t: now, what: "coupé".into(), name: "WSL".into(), bytes: vm, relance: None });
                 }
                 Err(e) => c.erreurs.push(format!("wsl --shutdown : {e}")),
             }

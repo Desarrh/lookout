@@ -155,6 +155,7 @@ impl App {
                 View::Procs => self.draw_procs(ui),
                 View::Perf => self.draw_perf(ui),
                 View::Watch => self.draw_watch(ui),
+                View::Ports => self.draw_ports(ui),
                 _ => self.draw_startup(ui),
             });
         }
@@ -191,7 +192,7 @@ impl App {
         let (x0, x1) = (m.left() + 24.0, m.right() - 24.0);
         let ny = m.top() + 26.0;
         let mut x = x0;
-        for (v, t, k) in [(View::Procs, tr!("Processus"), "Ctrl+1"), (View::Hunter, tr!("Chasseur"), "Ctrl+2"), (View::Perf, tr!("Performances"), "Ctrl+3"), (View::Startup, tr!("Démarrage"), "Ctrl+4"), (View::Watch, tr!("Surveillance"), "Ctrl+5")] {
+        for (v, t, k) in [(View::Procs, tr!("Processus"), "Ctrl+1"), (View::Hunter, tr!("Chasseur"), "Ctrl+2"), (View::Perf, tr!("Performances"), "Ctrl+3"), (View::Startup, tr!("Démarrage"), "Ctrl+4"), (View::Watch, tr!("Surveillance"), "Ctrl+5"), (View::Ports, "Ports", "Ctrl+6")] {
             let actif = self.s.view == v;
             let w = ui.painter().layout_no_wrap(t.to_string(), if actif { fb(13.0) } else { f(13.0) }, p.text).size();
             let hit = Rect::from_min_max(pos2(x - 8.0, m.top() + 4.0), pos2(x + w.x + 8.0, ny + 16.0));
@@ -242,16 +243,24 @@ impl App {
             }
             xr -= 32.0;
         }
-        if self.s.view == View::Procs {
-            let tree = self.s.tree;
+        // fenêtre étroite : les trois vues de la liste restent dans la palette
+        if self.s.view == View::Procs && xr - 92.0 > x {
+            let (groupe, tree) = (self.s.par_appli, self.s.tree);
+            let mut choix = None;
             let look_c = |on: bool| if on { Some(p.accent) } else { None };
-            if bouton(ui, xr, Icon::Tree, look_c(tree), &self.bulle(tr!("Arbre parent / enfants"), "tree")).clicked() {
-                self.s.tree = true;
-                self.rows_dirty = true;
+            if bouton(ui, xr, Icon::Tree, look_c(tree && !groupe), &self.bulle(tr!("Arbre parent / enfants"), "tree")).clicked() {
+                choix = Some((true, false));
             }
             xr -= 30.0;
-            if bouton(ui, xr, Icon::ListView, look_c(!tree), &self.bulle(tr!("Liste à plat"), "tree")).clicked() {
-                self.s.tree = false;
+            if bouton(ui, xr, Icon::ListView, look_c(!tree && !groupe), &self.bulle(tr!("Liste à plat"), "tree")).clicked() {
+                choix = Some((false, false));
+            }
+            xr -= 30.0;
+            if bouton(ui, xr, Icon::Grid, look_c(groupe), tr!("Regrouper par programme")).clicked() {
+                choix = Some((tree, true));
+            }
+            if let Some((t, g)) = choix {
+                (self.s.tree, self.s.par_appli) = (t, g);
                 self.rows_dirty = true;
             }
             xr -= 22.0;
@@ -290,7 +299,7 @@ impl App {
             self.rebuild_rows();
             if let Some(snap) = &self.snap {
                 if let Some(row) = self.rows.first() {
-                    let k = snap.procs[row.idx].key;
+                    let k = row.cle(&snap.procs);
                     self.cursor = Some(k);
                     self.anchor = Some(k);
                     self.selected = [k].into_iter().collect();
@@ -519,8 +528,9 @@ impl App {
                         txt += &format!(" · {}", tr!("en veille {s}", s = human_bytes(sb)));
                     }
                     if !self.selected.is_empty() {
-                        let mem: u64 = self.selected.iter().filter_map(|k| self.proc(*k)).map(|p| p.mem).sum();
-                        txt += &format!(" · {}, {}", tr!("{n} sélectionné(s)|{n} sélectionné(s)", n = self.selected.len()), human_bytes(mem));
+                        let vises = self.targets();
+                        let mem: u64 = vises.iter().filter_map(|k| self.proc(*k)).map(|p| p.mem).sum();
+                        txt += &format!(" · {}, {}", tr!("{n} sélectionné(s)|{n} sélectionné(s)", n = vises.len()), human_bytes(mem));
                     }
                     ui.label(RichText::new(txt).color(p.muted).size(12.0));
                 }
@@ -628,7 +638,7 @@ impl App {
         let list_rect = Rect::from_min_max(pos2(full.left(), header.bottom()), full.max);
         if self.scroll_to_cursor {
             self.scroll_to_cursor = false;
-            if let Some(i) = self.cursor.and_then(|c| self.rows.iter().position(|r| snap.procs[r.idx].key == c)) {
+            if let Some(i) = self.cursor.and_then(|c| self.rows.iter().position(|r| r.cle(&snap.procs) == c)) {
                 let off = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("procs_off"))).unwrap_or(0.0);
                 let vh = list_rect.height();
                 let top = i as f32 * row_full;
@@ -660,8 +670,9 @@ impl App {
                 let row = &rows[ri];
                 let pr = &snap.procs[row.idx];
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), lh), Sense::click());
-                let selected = self.selected.contains(&pr.key);
-                let is_cursor = self.cursor == Some(pr.key);
+                let cle = row.cle(&snap.procs);
+                let selected = self.selected.contains(&cle);
+                let is_cursor = self.cursor == Some(cle);
                 let bg = if selected { p.sel_bg } else if resp.hovered() { p.hover_bg } else { Color32::TRANSPARENT };
                 ui.painter().rect_filled(rect.shrink2(vec2(6.0, 0.0)), chasse::cr(6.0), bg);
                 if is_cursor && !selected {
@@ -678,14 +689,14 @@ impl App {
                 // arbre
                 let indent = row.depth as f32 * 16.0;
                 let mut xn = rect.left() + 14.0 + indent;
-                if self.s.tree {
+                if self.s.tree || self.s.par_appli {
                     if row.has_kids {
                         let ar = Rect::from_center_size(pos2(xn + 7.0, rect.center().y), vec2(18.0, 22.0));
-                        let ar_r = ui.interact(ar, ui.id().with(("tw", pr.key)), Sense::click());
+                        let ar_r = ui.interact(ar, ui.id().with(("tw", cle)), Sense::click());
                         let c = if ar_r.hovered() { p.text } else { p.muted };
                         ico(ui, ar.center(), 13.0, if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, c);
                         if ar_r.clicked() {
-                            toggle = Some(pr.key);
+                            toggle = Some(cle);
                         }
                     }
                     xn += 18.0;
@@ -727,11 +738,13 @@ impl App {
                         ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, FontId::proportional(11.0), p.muted);
                     }
                 }
+                let membres = row.groupe.and_then(|g| self.groupes.get(&g));
                 // colonnes
                 let f = FontId::proportional(12.5);
                 for &(c, x0, x1) in &cols {
                     let a = row.agg.as_ref();
                     match c {
+                        Col::Pid | Col::Threads if row.groupe.is_some() => {}
                         Col::Pid => text_right(ui, rect, x1 - 6.0, &pr.key.pid.to_string(), FontId::monospace(12.0), p.muted),
                         Col::Cpu => text_right(ui, rect, x1 - 6.0, &pct(a.map(|a| a.cpu).unwrap_or(pr.cpu)), f.clone(), p.text),
                         Col::Mem => text_right(ui, rect, x1 - 6.0, &human_bytes(a.map(|a| a.mem).unwrap_or(pr.mem)), f.clone(), p.text),
@@ -743,13 +756,18 @@ impl App {
                         }
                         Col::Threads => text_right(ui, rect, x1 - 6.0, &pr.threads.to_string(), f.clone(), p.muted),
                         Col::Ports => {
-                            let s: Vec<String> = pr.ports.iter().filter(|x| x.tcp).map(|x| format!(":{}", x.port)).take(3).collect();
+                            let de = |q: &Proc| q.ports.iter().filter(|x| x.tcp).map(|x| format!(":{}", x.port)).collect::<Vec<_>>();
+                            let mut s = match membres {
+                                Some(m) => m.iter().filter_map(|k| self.proc(*k)).flat_map(de).collect(),
+                                None => de(pr),
+                            };
+                            s.truncate(3);
                             text_left(ui, rect, x0 + 14.0, &s.join(" "), FontId::monospace(11.5), p.accent, x1 - x0 - 16.0);
                         }
                         Col::Status => {
                             let (s, c, icon) = if pr.suspended {
                                 (tr!("Suspendu"), p.del, Some(Icon::Pause))
-                            } else if ghosts.contains_key(&pr.key) {
+                            } else if membres.map_or(ghosts.contains_key(&pr.key), |m| m.iter().any(|k| ghosts.contains_key(k))) {
                                 (tr!("Fantôme"), p.live, Some(Icon::Ghost))
                             } else if pr.window.is_some() {
                                 (tr!("App"), p.text, None)
@@ -759,7 +777,8 @@ impl App {
                                 (tr!("Fond"), p.muted, None)
                             };
                             let prio = Prio::from_base(pr.base_prio);
-                            let s = if prio != Prio::Normal && pr.key.pid > 4 { format!("{s} · {}", prio.short()) } else { s.to_string() };
+                            let eco = membres.map_or(self.eco.contains(&pr.key), |m| m.iter().any(|k| self.eco.contains(k)));
+                            let s = if eco { format!("{s} · {}", tr!("efficacité")) } else if prio != Prio::Normal && pr.key.pid > 4 { format!("{s} · {}", prio.short()) } else { s.to_string() };
                             let mut x = x0 + 6.0;
                             if let Some(ic) = icon {
                                 ico(ui, pos2(x + 6.0, rect.center().y), 12.0, ic, c);
@@ -784,16 +803,18 @@ impl App {
                     }
                 });
                 if resp.clicked() {
-                    click = Some((pr.key, ui.input(|i| i.modifiers)));
+                    click = Some((cle, ui.input(|i| i.modifiers)));
                 }
                 if resp.double_clicked() {
-                    dbl = Some(pr.key);
+                    dbl = Some(cle);
                 }
-                if resp.secondary_clicked() && !self.selected.contains(&pr.key) {
-                    ctx_menu_key = Some(pr.key);
+                if resp.secondary_clicked() && !self.selected.contains(&cle) {
+                    ctx_menu_key = Some(cle);
                 }
-                let targets = if self.selected.contains(&pr.key) { self.targets() } else { vec![pr.key] };
-                resp.context_menu(|ui| self.proc_menu(ui, &targets, &mut acts));
+                resp.context_menu(|ui| {
+                    let vises = if self.selected.contains(&cle) { self.targets() } else { self.deplier(&[cle]) };
+                    self.proc_menu(ui, &vises, &mut acts)
+                });
             }
         });
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("procs_off"), out.state.offset().y));
@@ -825,13 +846,16 @@ impl App {
         if let Some(k) = dbl {
             if self.proc(k).map(|p| p.window.is_some()).unwrap_or(false) {
                 acts.push(Action::Focus(k));
+            } else if self.groupes.contains_key(&k) {
+                toggle = Some(k);
             } else {
                 self.s.details = true;
             }
         }
         if let Some(k) = toggle {
-            if !self.collapsed.remove(&k) {
-                self.collapsed.insert(k);
+            let plis = if self.groupes.contains_key(&k) { &mut self.groupes_ouverts } else { &mut self.collapsed };
+            if !plis.remove(&k) {
+                plis.insert(k);
             }
             self.rows_dirty = true;
         }
@@ -882,6 +906,7 @@ impl App {
                 }
             }
         });
+        self.menu_eco(ui, keys, acts);
         ui.separator();
         if let Some(pr) = first {
             if pr.path.is_some() && ui.button(tr!("Ouvrir l’emplacement   Ctrl+E")).clicked() {
@@ -923,10 +948,91 @@ impl App {
         }
     }
 
+    /// Mode efficacité : pour ces processus, ou toujours pour ce programme.
+    fn menu_eco(&self, ui: &mut Ui, keys: &[Key], acts: &mut Vec<Action>) {
+        let Some(snap) = &self.snap else { return };
+        let intouchables = crate::qol::self_and_ancestors(snap, self.self_pid);
+        let vises: Vec<&Proc> = keys.iter().filter_map(|k| self.proc(*k)).filter(|p| self.eco_permis(p, &intouchables)).collect();
+        let Some(premier) = vises.first() else {
+            ui.add_enabled(false, egui::Button::new(tr!("Mode efficacité"))).on_disabled_hover_text(tr!("Jamais sur un processus protégé, système ou un agent IA"));
+            return;
+        };
+        let mut on = vises.iter().all(|p| self.eco.contains(&p.key)) || (!crate::demo::enabled() && crate::sys::eco_actif(premier.key.pid));
+        if ui.checkbox(&mut on, tr!("Mode efficacité")).on_hover_text(tr!("Comme dans Windows 11 : moins de fréquence et une priorité faible, pour laisser le processeur aux autres")).clicked() {
+            acts.push(Action::Eco(vises.iter().map(|p| p.key).collect(), on));
+            ui.close();
+        }
+        if vises.iter().all(|p| p.name == premier.name) {
+            let mut regle = self.s.eco_regles.iter().any(|r| r.eq_ignore_ascii_case(&premier.name));
+            if ui.checkbox(&mut regle, tr!("Toujours en efficacité pour {x}", x = premier.name)).on_hover_text(tr!("Règle gardée, appliquée à chaque lancement tant que Lookout tourne")).clicked() {
+                acts.push(Action::EcoRegle(premier.name.to_string(), regle));
+                ui.close();
+            }
+        }
+    }
+
     // ---------- Détails ----------
+    /// Volet d'une ligne de groupe : les totaux et les processus, du plus gros au plus petit.
+    fn draw_groupe(&mut self, ui: &mut Ui, cles: &[Key]) {
+        let p = self.pal;
+        let mut v: Vec<Proc> = cles.iter().filter_map(|k| self.proc(*k)).cloned().collect();
+        let Some(chef) = v.first().cloned() else { return };
+        v.sort_by_key(|x| std::cmp::Reverse(x.mem));
+        let icone = chef.path.as_ref().and_then(|pa| self.icons.get(pa));
+        let (desc, tex) = (icone.and_then(|e| e.desc.clone()), icone.and_then(|e| e.tex.clone()));
+        let mut acts = Vec::new();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(tex) = tex {
+                    ui.add(egui::Image::new(&tex).fit_to_exact_size(vec2(28.0, 28.0)));
+                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(desc.as_deref().unwrap_or(&chef.name)).size(16.0).strong());
+                    ui.label(RichText::new(format!("{} · {}", chef.name, tr!("{n} processus|{n} processus", n = v.len()))).color(p.muted).size(12.0));
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if chef.window.is_some() && ui.button(tr!("Basculer")).clicked() {
+                    acts.push(Action::Focus(chef.key));
+                }
+                if ui.add(egui::Button::new(RichText::new(tr!("Tout terminer")).color(Color32::WHITE)).fill(p.del)).clicked() {
+                    acts.push(Action::Kill(cles.to_vec(), false));
+                }
+            });
+            ui.add_space(10.0);
+            egui::Grid::new("groupe").num_columns(2).spacing(vec2(12.0, 5.0)).show(ui, |ui| {
+                for (k, t) in [
+                    (tr!("Processeur"), pct(v.iter().map(|x| x.cpu).sum())),
+                    (tr!("Mémoire"), human_bytes(v.iter().map(|x| x.mem).sum())),
+                    (tr!("Disque"), human_rate(v.iter().map(|x| x.disk).sum())),
+                    ("GPU", pct(v.iter().map(|x| x.gpu).sum())),
+                ] {
+                    ui.label(RichText::new(k).color(p.muted).size(12.0));
+                    ui.label(RichText::new(t).size(12.0));
+                    ui.end_row();
+                }
+            });
+            section(ui, &p, tr!("Processus"));
+            for x in v.iter().take(40) {
+                ui.horizontal(|ui| {
+                    if ui.link(RichText::new(format!("PID {}", x.key.pid)).size(12.0)).on_hover_text(x.cmd.as_deref().unwrap_or("")).clicked() {
+                        acts.push(Action::Select(x.key));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{} · {}", pct(x.cpu), human_bytes(x.mem))).size(12.0).color(p.muted)));
+                });
+            }
+        });
+        self.actions.extend(acts);
+    }
+
     fn draw_details(&mut self, ui: &mut Ui) {
         let p = self.pal;
         let Some(k) = self.cursor else { return };
+        if let Some(cles) = self.groupes.get(&k).cloned() {
+            self.draw_groupe(ui, &cles);
+            return;
+        }
         let Some(pr) = self.proc(k).cloned() else { return };
         let desc = pr.path.as_ref().and_then(|pa| self.icons.get(pa)).and_then(|e| e.desc.clone());
         let mut acts = Vec::new();
@@ -985,7 +1091,7 @@ impl App {
             };
             card(ui, tr!("Processeur"), pct(pr.cpu), &hc, hc.max().max(5.0), p.accent);
             card(ui, tr!("Mémoire (privée)"), human_bytes(pr.mem), &hm, hm.max().max(1.0) * 1.15, p.add);
-            ui.add_space(6.0);
+            self.draw_pourquoi(ui, &pr, &mut acts);
             egui::Grid::new("kv").num_columns(2).spacing(vec2(12.0, 5.0)).show(ui, |ui| {
                 let kv = |ui: &mut Ui, k: &str, v: String| {
                     ui.label(RichText::new(k).color(p.muted).size(12.0));
@@ -1001,24 +1107,13 @@ impl App {
                 kv(ui, tr!("Mémoire engagée"), human_bytes(pr.commit));
                 kv(ui, tr!("Plage de travail"), human_bytes(pr.ws));
                 if pr.gpu_mem > 0 || pr.gpu > 0.0 {
-                    kv(ui, tr!("GPU"), format!("{} · {}", pct(pr.gpu), human_bytes(pr.gpu_mem)));
+                    kv(ui, tr!("GPU"), format!("{} · {} {}", pct(pr.gpu), human_bytes(pr.gpu_mem), if pr.gpu_part >= 64 << 20 { tr!("+ {s} en RAM", s = human_bytes(pr.gpu_part)) } else { String::new() }));
                 }
                 kv(ui, tr!("Disque"), human_rate(pr.disk));
                 kv(ui, "Threads / handles", format!("{} / {}", pr.threads, fmt_int(pr.handles as u64)));
                 kv(ui, tr!("Priorité"), Prio::from_base(pr.base_prio).label().into());
                 kv(ui, "Session", pr.session.to_string());
             });
-            if let Some(par) = pr.parent.and_then(|k| self.proc(k)) {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr!("Parent")).color(p.muted).size(12.0));
-                    if ui.link(format!("{} ({})", par.name, par.key.pid)).clicked() {
-                        acts.push(Action::Select(par.key));
-                    }
-                });
-            } else if pr.key.pid > 4 {
-                ui.label(RichText::new(tr!("Parent {p} disparu (orphelin)", p = pr.ppid)).color(p.muted).size(12.0));
-            }
             if !pr.ports.is_empty() {
                 section(ui, &p, tr!("Ports ouverts"));
                 ui.horizontal_wrapped(|ui| {
@@ -1087,9 +1182,16 @@ impl App {
                     (tr!("Disque"), human_rate(t.disk_read + t.disk_write), tr!("lecture {r} · écriture {w}", r = human_rate(t.disk_read), w = human_rate(t.disk_write)), &self.hist.disk, disk_max, p.del),
                     (tr!("Réseau"), human_rate(t.net_rx + t.net_tx), tr!("reçu {r} · envoyé {s}", r = human_rate(t.net_rx), s = human_rate(t.net_tx)), &self.hist.net, net_max, p.accent),
                 ];
+                // mémoire vidéo : deux courbes à la même échelle, celle de la carte
+                let go = |b: u64| (b as f64 / (1u64 << 30) as f64) as f32;
+                let mut cards = cards;
+                if self.s.gpu && t.vram_total > 0 {
+                    let sous = if t.vram_deborde() { tr!("pleine : {s} débordent dans la RAM", s = human_bytes(t.vram_part)) } else { tr!("partagée avec la RAM {s}", s = human_bytes(t.vram_part)) };
+                    cards.insert(3, (tr!("Mémoire vidéo"), format!("{} / {}", human_bytes(t.vram), human_bytes(t.vram_total)), sous, &self.hist.vram, go(t.vram_total), p.accent));
+                }
                 let mut it = cards.into_iter().peekable();
                 while it.peek().is_some() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 16.0;
                         for _ in 0..cols {
                             let Some((title, big, small, h, max, color)) = it.next() else { break };
@@ -1100,7 +1202,8 @@ impl App {
                                         ui.label(RichText::new(title).size(15.0).strong());
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(big).size(15.0).color(color).strong()));
                                     });
-                                    ui.label(RichText::new(small).size(11.5).color(p.muted));
+                                    let video = title == tr!("Mémoire vidéo");
+                                    ui.label(RichText::new(small).size(11.5).color(if video && t.vram_deborde() { p.live } else { p.muted }));
                                     let metric = metric_of(title);
                                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), if metric.is_some() { Sense::click() } else { Sense::hover() });
                                     ui.painter().rect_filled(r, chasse::cr(6.0), p.code);
@@ -1109,6 +1212,9 @@ impl App {
                                         ui.painter().line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, p.border.gamma_multiply(0.5)));
                                     }
                                     graph(ui, r.shrink(2.0), h, max, color, true);
+                                    if video {
+                                        graph(ui, r.shrink(2.0), &self.hist.vram_part, max, p.live, false);
+                                    }
                                     // V4 : survol = les 5 coupables de cet instant ; clic = épingler
                                     if let Some(m) = metric {
                                         let pinned = self.bb_pin.filter(|(pm, _)| *pm == m).map(|(_, i)| i);
@@ -1136,7 +1242,15 @@ impl App {
                                             }
                                         }
                                     }
-                                    ui.label(RichText::new(tr!("{s} s d’historique", s = crate::app::HIST as u64 * self.s.interval_ms / 1000)).size(10.5).color(p.muted));
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(tr!("{s} s d’historique", s = crate::app::HIST as u64 * self.s.interval_ms / 1000)).size(10.5).color(p.muted));
+                                        if video {
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                ui.label(RichText::new(tr!("partagée")).size(10.5).color(p.live));
+                                                ui.label(RichText::new(tr!("dédiée")).size(10.5).color(p.accent));
+                                            });
+                                        }
+                                    });
                                 });
                             });
                         }
@@ -1422,7 +1536,7 @@ impl App {
                 for (k, v) in [
                     (tr!("Ctrl+K (ou Ctrl+P)"), tr!("Palette de commandes")),
                     (tr!("Ctrl+F ou taper"), tr!("Rechercher, floue (nom, PID, :port…) ; Tab complète, ↓ suggestions")),
-                    ("Ctrl+1 / 2 / 3 / 4 / 5", tr!("Processus / Chasseur / Performances / Démarrage / Surveillance (aussi Ctrl+Maj+P / F / G / D)")),
+                    ("Ctrl+1 / 2 / 3 / 4 / 5 / 6", tr!("Processus / Chasseur / Performances / Démarrage / Surveillance / Ports (aussi Ctrl+Maj+P / F / G / D)")),
                     (tr!("↑ ↓ PgPréc PgSuiv Début Fin"), tr!("Naviguer (Maj : étendre la sélection)")),
                     ("← →", tr!("Replier / déplier (arbre)")),
                     (&*self.touches("tree"), tr!("Arbre / liste à plat")),
@@ -1460,6 +1574,8 @@ impl App {
             Command::new("view:perf", tr!("Vue Performances")).group(tr!("Vue")).keys("Ctrl+3").icon(Icon::Chart),
             Command::new("view:startup", tr!("Vue Démarrage")).group(tr!("Vue")).keys("Ctrl+4").icon(Icon::Power),
             Command::new("view:watch", tr!("Vue Surveillance")).group(tr!("Vue")).keys("Ctrl+5").icon(Icon::Eye),
+            Command::new("view:ports", tr!("Vue Ports")).group(tr!("Vue")).keys("Ctrl+6").icon(Icon::Link),
+            Command::new("groupe", if self.s.par_appli { tr!("Ne plus regrouper par programme") } else { tr!("Regrouper par programme") }).group(tr!("Vue")).icon(Icon::Grid),
             Command::new("tree", tr!("Arbre / liste à plat")).group(tr!("Vue")).keys(self.touches("tree")).icon(Icon::Tree),
             Command::new("theme", tr!("Basculer clair / sombre")).group(tr!("Vue")).icon(if self.hab.sombre() { Icon::Sun } else { Icon::Moon }),
             Command::new("sample", tr!("Mesurer maintenant")).group(tr!("Système")).keys(self.touches("sample")).icon(Icon::Refresh),
@@ -1560,8 +1676,18 @@ impl App {
             "view:perf" => Action::SetView(View::Perf),
             "view:startup" => Action::SetView(View::Startup),
             "view:watch" => Action::SetView(View::Watch),
+            "view:ports" => Action::SetView(View::Ports),
+            "groupe" => {
+                self.s.par_appli = !self.s.par_appli;
+                self.s.view = View::Procs;
+                self.rows_dirty = true;
+                return;
+            }
             "tree" => {
-                self.s.tree = !self.s.tree;
+                // depuis les groupes, Ctrl+T revient d'abord à la vue d'avant
+                if !std::mem::take(&mut self.s.par_appli) {
+                    self.s.tree = !self.s.tree;
+                }
                 self.rows_dirty = true;
                 return;
             }
@@ -1649,6 +1775,7 @@ impl App {
                 3 => self.s.view = View::Perf,
                 4 => self.s.view = View::Startup,
                 5 => self.s.view = View::Watch,
+                6 => self.s.view = View::Ports,
                 _ => {}
             }
         }
@@ -1685,7 +1812,23 @@ impl App {
                     self.move_cursor(d, true);
                 }
             }
-            if self.s.tree {
+            if let Some(c) = self.cursor.filter(|_| self.s.par_appli) {
+                // ← depuis un processus : retour à la ligne du groupe
+                if i.consume_key(M::NONE, Key::ArrowLeft) {
+                    let g = self.groupes.iter().find(|(g, v)| **g == c || v.contains(&c)).map(|(g, _)| *g);
+                    if let Some(g) = g {
+                        self.groupes_ouverts.remove(&g);
+                        self.cursor = Some(g);
+                        self.selected = [g].into_iter().collect();
+                        self.scroll_to_cursor = true;
+                        self.rows_dirty = true;
+                    }
+                }
+                if i.consume_key(M::NONE, Key::ArrowRight) && self.groupes.contains_key(&c) {
+                    self.groupes_ouverts.insert(c);
+                    self.rows_dirty = true;
+                }
+            } else if self.s.tree {
                 if let Some(c) = self.cursor {
                     if i.consume_key(M::NONE, Key::ArrowLeft) {
                         let row = self.rows.iter().find(|r| self.snap.as_ref().map(|s| s.procs[r.idx].key == c).unwrap_or(false));

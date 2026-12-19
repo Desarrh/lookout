@@ -21,7 +21,7 @@ pub fn duree(s: u64) -> String {
 
 fn valeur_cause(m: Metrique, v: f64) -> String {
     match m {
-        Metrique::Ram => human_bytes(v as u64),
+        Metrique::Ram | Metrique::Vram => human_bytes(v as u64),
         Metrique::Cpu => pct_int(v as f32),
     }
 }
@@ -31,6 +31,7 @@ pub fn texte_alerte(a: &Alerte, minutes: u32) -> String {
     let base = match a.metrique {
         Metrique::Ram => tr!("RAM à {v} depuis plus de {d} min", v = pct_int(a.valeur), d = minutes),
         Metrique::Cpu => tr!("Processeur à {v} depuis plus de {d} min", v = pct_int(a.valeur), d = minutes),
+        Metrique::Vram => tr!("Mémoire vidéo pleine : {s} débordent dans la RAM, les jeux peuvent saccader", s = human_bytes((a.valeur as f64 * (1u64 << 30) as f64) as u64)),
     };
     if a.differee { format!("{} · {}", tr!("Pendant le jeu"), base) } else { base }
 }
@@ -80,7 +81,7 @@ impl App {
         if let Some((nom, dir)) = a.causes.iter().find_map(|c| c.projet.clone()) {
             v.push((tr!("Mettre le projet {x} en pause", x = nom), Action::SleepProject(dir)));
         }
-        if let Some(c) = a.causes.iter().find(|c| c.fermable) {
+        if let Some(c) = a.causes.iter().find(|c| c.fermable && !(a.metrique == Metrique::Vram && self.est_un_jeu(&c.cles))) {
             let nom = c.nom.clone();
             if c.fenetre {
                 v.push((tr!("Fermer {x}", x = nom), Action::Close(c.cles.clone())));
@@ -89,6 +90,11 @@ impl App {
             }
         }
         v
+    }
+
+    /// Le jeu lui-même n'est jamais proposé à la fermeture quand la mémoire vidéo déborde.
+    fn est_un_jeu(&self, cles: &[crate::sampler::Key]) -> bool {
+        cles.iter().filter_map(|k| self.proc(*k)).any(|p| p.path.as_deref().is_some_and(crate::qol::is_game_path))
     }
 
     /// Bande d'alerte au-dessus du contenu (toutes les vues sauf Surveillance). Renvoie le haut du contenu.
@@ -271,7 +277,7 @@ impl App {
                 for (m, label) in [(Metrique::Ram, tr!("Alerter quand la RAM dépasse")), (Metrique::Cpu, tr!("Alerter quand le processeur dépasse"))] {
                     let (val, defaut) = match m {
                         Metrique::Ram => (&mut self.s.alerte_ram, 90),
-                        Metrique::Cpu => (&mut self.s.alerte_cpu, 95),
+                        _ => (&mut self.s.alerte_cpu, 95),
                     };
                     ui.horizontal(|ui| {
                         let mut actif = *val > 0;
@@ -286,6 +292,9 @@ impl App {
                             }
                         });
                     });
+                }
+                if ui.checkbox(&mut self.s.alerte_vram, tr!("Alerter quand la mémoire vidéo déborde dans la RAM")).changed() {
+                    sauver = true;
                 }
                 ui.horizontal(|ui| {
                     ui.label(tr!("pendant au moins"));

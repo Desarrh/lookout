@@ -20,6 +20,7 @@ pub enum View {
     Perf,
     Startup,
     Watch,
+    Ports,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -119,6 +120,14 @@ pub struct Settings {
     pub alerte_min: u32,
     /// délai avant de ré-alerter (minutes)
     pub alerte_delai: u32,
+    /// alerte quand la mémoire vidéo déborde dans la RAM
+    pub alerte_vram: bool,
+    /// vue Ports : montrer aussi ce qui n'est pas un outil de dev
+    pub ports_tous: bool,
+    /// liste regroupée par programme, comme le Gestionnaire de Windows 11 (prend le pas sur `tree`)
+    pub par_appli: bool,
+    /// programmes (noms d'exe) toujours mis en mode efficacité tant que Lookout tourne
+    pub eco_regles: Vec<String>,
 }
 
 impl Default for Settings {
@@ -156,6 +165,10 @@ impl Default for Settings {
             alerte_cpu: 95,
             alerte_min: 3,
             alerte_delai: 30,
+            alerte_vram: true,
+            ports_tous: false,
+            par_appli: false,
+            eco_regles: Vec::new(),
         }
     }
 }
@@ -247,6 +260,9 @@ pub struct Hists {
     pub gpu: Hist,
     pub disk: Hist,
     pub net: Hist,
+    /// mémoire vidéo dédiée et partagée, en Go
+    pub vram: Hist,
+    pub vram_part: Hist,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -267,6 +283,25 @@ pub struct Row {
     pub open: bool,
     /// totaux de l'arbre quand il est replié
     pub agg: Option<Agg>,
+    /// ligne qui additionne tous les processus d'un programme (`idx` : son processus principal)
+    pub groupe: Option<Key>,
+}
+
+impl Row {
+    pub fn cle(&self, procs: &[Proc]) -> Key {
+        self.groupe.unwrap_or_else(|| procs[self.idx].key)
+    }
+}
+
+/// PID réservé aux lignes de groupe (Windows ne donne que des multiples de 4).
+const PID_GROUPE: u32 = u32::MAX;
+
+/// Clé stable de la ligne qui regroupe un programme.
+pub fn cle_groupe(nom: &str) -> Key {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    nom.hash(&mut h);
+    Key { pid: PID_GROUPE, ctime: h.finish() as i64 }
 }
 
 pub enum Confirm {
@@ -314,6 +349,13 @@ pub enum Action {
     IgnoreApp(String),
     UnignoreApp(String),
     DismissAlert(usize),
+    /// rouvrir un serveur de dev coupé par Lookout (nom, commande)
+    Relancer(String, Box<crate::relance::Relance>),
+    OuvrirPort(u16),
+    /// mode efficacité de Windows
+    Eco(Vec<Key>, bool),
+    /// règle « toujours en efficacité » pour ce programme (nom d'exe)
+    EcoRegle(String, bool),
 }
 
 /// Textes d'un processus en minuscules, pour la recherche et le tri par nom.
@@ -366,6 +408,14 @@ pub struct App {
     pub filter: String,
     pub focus_search: bool,
     pub collapsed: HashSet<Key>,
+    /// regroupement par programme : processus de chaque ligne de groupe, et groupes dépliés
+    pub groupes: HashMap<Key, Vec<Key>>,
+    pub groupes_ouverts: HashSet<Key>,
+    /// processus mis en efficacité par Lookout, et processus déjà comparés aux règles
+    pub eco: HashSet<Key>,
+    eco_vus: HashSet<Key>,
+    /// « Pourquoi ça tourne ? » : calculé à la demande
+    pub origines: crate::vue_ports::Origines,
     pub ghosts: Vec<Ghost>,
     pub checked: HashMap<Key, bool>,
     pub toasts: socle::ui::Toasts,
@@ -530,7 +580,7 @@ impl App {
         crate::travail::EtatJeu::migrer(s.prev_power.take());
         let game_active = crate::travail::EtatJeu::load().actif;
         if let Ok(v) = std::env::var("VIGIE_VIEW") {
-            s.view = match v.as_str() { "hunter" => View::Hunter, "perf" => View::Perf, "startup" => View::Startup, "watch" => View::Watch, _ => View::Procs };
+            s.view = match v.as_str() { "hunter" => View::Hunter, "perf" => View::Perf, "startup" => View::Startup, "watch" => View::Watch, "ports" => View::Ports, _ => View::Procs };
         }
         App {
             ctx: ctx.clone(),
@@ -552,6 +602,11 @@ impl App {
             filter: String::new(),
             focus_search: false,
             collapsed: HashSet::new(),
+            groupes: HashMap::new(),
+            groupes_ouverts: HashSet::new(),
+            eco: HashSet::new(),
+            eco_vus: HashSet::new(),
+            origines: Default::default(),
             ghosts: Vec::new(),
             checked: HashMap::new(),
             toasts: Default::default(),
@@ -598,7 +653,7 @@ impl App {
             startup: None,
             docker,
             docker_running,
-            journal: crate::journal::load(30),
+            journal: if crate::demo::enabled() { crate::demo::journal() } else { crate::journal::load(30) },
             blackbox: VecDeque::new(),
             bb_pin: None,
             projects: Vec::new(),
@@ -712,6 +767,9 @@ impl App {
         if let Some(snap) = latest {
             self.on_snapshot(snap);
         }
+        if !self.headless && !self.minimized {
+            self.suivre_origines();
+        }
     }
 
     fn on_snapshot(&mut self, snap: Arc<Snapshot>) {
@@ -733,6 +791,8 @@ impl App {
         self.hist.gpu.push(t.gpu);
         self.hist.disk.push((t.disk_read + t.disk_write) as f32);
         self.hist.net.push((t.net_rx + t.net_tx) as f32);
+        self.hist.vram.push((t.vram as f64 / (1u64 << 30) as f64) as f32);
+        self.hist.vram_part.push((t.vram_part as f64 / (1u64 << 30) as f64) as f32);
         self.by_key = snap.procs.iter().enumerate().map(|(i, p)| (p.key, i)).collect();
         for p in &snap.procs {
             let e = self.phist.entry(p.key).or_default();
@@ -740,9 +800,13 @@ impl App {
             e.1.push(p.mem as f32);
         }
         self.phist.retain(|k, _| self.by_key.contains_key(k));
-        self.selected.retain(|k| self.by_key.contains_key(k));
+        // les lignes de groupe sont vérifiées par `rebuild_rows`
+        self.selected.retain(|k| k.pid == PID_GROUPE || self.by_key.contains_key(k));
         self.collapsed.retain(|k| self.by_key.contains_key(k));
-        if self.cursor.map(|k| !self.by_key.contains_key(&k)).unwrap_or(false) {
+        self.eco.retain(|k| self.by_key.contains_key(k));
+        self.eco_vus.retain(|k| self.by_key.contains_key(k));
+        self.origines.oublier_morts(|k| self.by_key.contains_key(k));
+        if self.cursor.is_some_and(|k| k.pid != PID_GROUPE && !self.by_key.contains_key(&k)) {
             self.cursor = None;
         }
         let docker_on = snap.procs.iter().any(|p| p.name.eq_ignore_ascii_case("com.docker.backend.exe"));
@@ -759,8 +823,9 @@ impl App {
         if self.cursor.is_none() {
             if let Ok(n) = std::env::var("VIGIE_SELECT") {
                 if let Some(p) = snap.procs.iter().filter(|p| p.name.eq_ignore_ascii_case(&n)).max_by_key(|p| p.mem) {
-                    self.cursor = Some(p.key);
-                    self.selected = [p.key].into_iter().collect();
+                    let k = if self.s.par_appli { cle_groupe(&p.name) } else { p.key };
+                    self.cursor = Some(k);
+                    self.selected = [k].into_iter().collect();
                 }
             }
         }
@@ -794,6 +859,7 @@ impl App {
         self.projects = crate::qol::projects(&snap, self.session, &self.s.dev_root, &untouchable);
         if !self.headless {
             self.surveiller(&snap, &untouchable);
+            self.appliquer_eco(&snap, &untouchable);
         }
         let icons = &self.icons;
         let desc = |path: &str| icons.get(path).and_then(|e| e.desc.clone()).filter(|d| !d.is_empty());
@@ -834,6 +900,45 @@ impl App {
         self.rows_dirty = true;
     }
 
+    /// Peut-on mettre ce processus en efficacité ? Jamais un processus protégé, système ou un agent IA.
+    pub fn eco_permis(&self, p: &Proc, intouchables: &HashSet<Key>) -> bool {
+        p.session == self.session && !crate::alertes::protege(p, intouchables)
+    }
+
+    /// Règles « toujours en efficacité » : chaque processus n'est comparé qu'une fois, à son apparition.
+    fn appliquer_eco(&mut self, snap: &Snapshot, intouchables: &HashSet<Key>) {
+        if self.s.eco_regles.is_empty() {
+            return;
+        }
+        for p in &snap.procs {
+            if self.eco_vus.insert(p.key) && self.s.eco_regles.iter().any(|r| r.eq_ignore_ascii_case(&p.name)) && self.eco_permis(p, intouchables) && (crate::demo::enabled() || sys::set_eco(p.key.pid, p.key.ctime, true).is_ok()) {
+                self.eco.insert(p.key);
+            }
+        }
+    }
+
+    /// Met ces processus en efficacité (ou les en sort). Renvoie (faits, refusés, première erreur).
+    fn changer_eco(&mut self, keys: &[Key], on: bool) -> (usize, usize, Option<String>) {
+        let Some(snap) = self.snap.clone() else { return (0, 0, None) };
+        let intouchables = crate::qol::self_and_ancestors(&snap, self.self_pid);
+        let (mut n, mut refuses, mut err) = (0, 0, None);
+        for k in keys {
+            let Some(p) = self.proc(*k) else { continue };
+            if !self.eco_permis(p, &intouchables) {
+                refuses += 1;
+                continue;
+            }
+            match sys::set_eco(k.pid, k.ctime, on) {
+                Ok(()) => {
+                    n += 1;
+                    if on { self.eco.insert(*k) } else { self.eco.remove(k) };
+                }
+                Err(e) => err = err.or(Some(e)),
+            }
+        }
+        (n, refuses, err)
+    }
+
     /// Fuites et alertes : appelé à chaque mesure, presque gratuit entre deux prises (voir les tests).
     fn surveiller(&mut self, snap: &Snapshot, intouchables: &HashSet<Key>) {
         use crate::alertes::{Alerte, Metrique, Reglages};
@@ -853,13 +958,14 @@ impl App {
         }
         let t = &snap.totals;
         let ram = t.mem_used as f32 / t.mem_total.max(1) as f32 * 100.0;
-        let r = Reglages { ram_seuil: self.s.alerte_ram, cpu_seuil: self.s.alerte_cpu, duree_s: self.s.alerte_min.clamp(1, 30) as u64 * 60, delai_s: self.s.alerte_delai.clamp(5, 240) as u64 * 60 };
+        let r = Reglages { ram_seuil: self.s.alerte_ram, cpu_seuil: self.s.alerte_cpu, vram: self.s.alerte_vram, duree_s: self.s.alerte_min.clamp(1, 30) as u64 * 60, delai_s: self.s.alerte_delai.clamp(5, 240) as u64 * 60 };
         let silence = self.game_active || snap.fullscreen;
         let chasseur: u64 = self.ghosts.iter().filter(|g| g.safe).map(|g| g.ram).sum();
         let (ignore, projets) = (&self.s.surv_ignore, &self.projects);
-        self.alertes.evaluer(now, ram, t.cpu, silence, &r, |m| {
+        let deborde = t.vram_deborde();
+        self.alertes.evaluer(now, ram, t.cpu, deborde, silence, &r, |m| {
             let causes = crate::alertes::causes(&snap.procs, m, ignore, intouchables, projets, 3);
-            (!causes.is_empty()).then(|| Alerte { metrique: m, valeur: 0.0, t: 0, causes, chasseur: if m == Metrique::Ram { chasseur } else { 0 }, differee: false })
+            (!causes.is_empty()).then(|| Alerte { metrique: m, valeur: if m == Metrique::Vram { (t.vram_part as f64 / (1u64 << 30) as f64) as f32 } else { 0.0 }, t: 0, causes, chasseur: if m == Metrique::Ram { chasseur } else { 0 }, differee: false })
         });
         if std::mem::take(&mut self.alertes.nouvelle) {
             self.attention = true;
@@ -934,10 +1040,50 @@ impl App {
             o.then(a.name.cmp(&b.name)).then(a.key.pid.cmp(&b.key.pid))
         };
         let mut rows = Vec::with_capacity(procs.len());
-        if !self.s.tree {
+        let mut groupes: HashMap<Key, Vec<Key>> = HashMap::new();
+        if self.s.par_appli {
+            let mut par: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (i, p) in procs.iter().enumerate().filter(|(_, p)| visible(p) && matches(p)) {
+                par.entry(&*p.name).or_default().push(i);
+            }
+            // (clé de la ligne, processus principal, total, processus)
+            let mut v: Vec<(Key, usize, Agg, Vec<usize>)> = par
+                .into_iter()
+                .map(|(nom, mut l)| {
+                    l.sort_by(|&a, &b| cmp(&procs[a], &procs[b], None, None));
+                    let a = l.iter().fold(Agg::default(), |a, &i| {
+                        let p = &procs[i];
+                        Agg { cpu: a.cpu + p.cpu, mem: a.mem + p.mem, disk: a.disk + p.disk, gpu: a.gpu + p.gpu, gpu_mem: a.gpu_mem + p.gpu_mem, count: a.count + 1 }
+                    });
+                    // celui qui a une fenêtre, sinon le plus gros
+                    let chef = l.iter().copied().max_by_key(|&i| (procs[i].window.is_some(), procs[i].mem)).unwrap_or(l[0]);
+                    (if l.len() > 1 { cle_groupe(nom) } else { procs[chef].key }, chef, a, l)
+                })
+                .collect();
+            if freeze {
+                v.sort_by_key(|g| (rank.get(&g.0).copied().unwrap_or(usize::MAX), procs[g.1].key.pid));
+            } else {
+                v.sort_by(|a, b| cmp(&procs[a.1], &procs[b.1], Some(&a.2), Some(&b.2)));
+            }
+            for (k, chef, a, l) in v {
+                if l.len() == 1 {
+                    rows.push(Row { idx: chef, depth: 0, has_kids: false, open: false, agg: None, groupe: None });
+                    continue;
+                }
+                let open = self.groupes_ouverts.contains(&k);
+                rows.push(Row { idx: chef, depth: 0, has_kids: true, open, agg: Some(a), groupe: Some(k) });
+                if open {
+                    rows.extend(l.iter().map(|&i| Row { idx: i, depth: 1, has_kids: false, open: false, agg: None, groupe: None }));
+                }
+                // la fenêtre d'abord : « Basculer » vise le premier
+                let mut cles: Vec<Key> = l.iter().map(|&i| procs[i].key).collect();
+                cles.sort_by_key(|x| *x != procs[chef].key);
+                groupes.insert(k, cles);
+            }
+        } else if !self.s.tree {
             let mut idx: Vec<usize> = (0..procs.len()).filter(|&i| visible(&procs[i]) && matches(&procs[i])).collect();
             idx.sort_by(|&a, &b| cmp(&procs[a], &procs[b], None, None));
-            rows.extend(idx.into_iter().map(|i| Row { idx: i, depth: 0, has_kids: false, open: false, agg: None }));
+            rows.extend(idx.into_iter().map(|i| Row { idx: i, depth: 0, has_kids: false, open: false, agg: None, groupe: None }));
         } else {
             let mut kids: HashMap<Key, Vec<usize>> = HashMap::new();
             let mut roots = Vec::new();
@@ -990,7 +1136,7 @@ impl App {
                 ch.retain(|&c| keep.contains(&procs[c].key));
                 let has_kids = !ch.is_empty();
                 let open = has_kids && (filtering || !self.collapsed.contains(&p.key));
-                rows.push(Row { idx: i, depth: d, has_kids, open, agg: (has_kids && !open).then(|| agg[&p.key]) });
+                rows.push(Row { idx: i, depth: d, has_kids, open, agg: (has_kids && !open).then(|| agg[&p.key]), groupe: None });
                 if open && d < 60 {
                     sort_list(&mut ch);
                     for &c in ch.iter().rev() {
@@ -1000,25 +1146,36 @@ impl App {
             }
         }
         if !self.freeze {
-            self.rank = rows.iter().enumerate().map(|(n, r)| (procs[r.idx].key, n)).collect();
+            self.rank = rows.iter().enumerate().map(|(n, r)| (r.cle(procs), n)).collect();
         }
         self.rows = rows;
+        self.groupes = groupes;
+        let groupes = &self.groupes;
+        self.selected.retain(|k| k.pid != PID_GROUPE || groupes.contains_key(k));
+        self.cursor = self.cursor.filter(|k| k.pid != PID_GROUPE || groupes.contains_key(k));
     }
 
     pub fn row_keys(&self) -> Vec<Key> {
         let Some(snap) = &self.snap else { return Vec::new() };
-        self.rows.iter().map(|r| snap.procs[r.idx].key).collect()
+        self.rows.iter().map(|r| r.cle(&snap.procs)).collect()
     }
 
     /// Sélection effective pour les actions : la sélection, sinon la ligne sous le curseur.
     pub fn targets(&self) -> Vec<Key> {
-        if !self.selected.is_empty() {
+        let v: Vec<Key> = if !self.selected.is_empty() {
             let mut v: Vec<Key> = self.selected.iter().copied().collect();
             v.sort();
             v
         } else {
             self.cursor.into_iter().collect()
-        }
+        };
+        self.deplier(&v)
+    }
+
+    /// Remplace chaque ligne de groupe par ses processus.
+    pub fn deplier(&self, keys: &[Key]) -> Vec<Key> {
+        let mut vus = HashSet::new();
+        keys.iter().flat_map(|k| self.groupes.get(k).map_or(std::slice::from_ref(k), |v| v.as_slice())).copied().filter(|k| vus.insert(*k)).collect()
     }
 
     pub fn move_cursor(&mut self, delta: i32, extend: bool) {
@@ -1051,6 +1208,9 @@ impl App {
         while let Some(par) = cur {
             self.collapsed.remove(&par);
             cur = self.proc(par).and_then(|p| p.parent);
+        }
+        if let Some(n) = self.proc(k).map(|p| cle_groupe(&p.name)) {
+            self.groupes_ouverts.insert(n);
         }
         self.filter.clear();
         self.s.view = View::Procs;
@@ -1178,6 +1338,32 @@ impl App {
                 self.s.save();
             }
             Action::DismissAlert(i) => self.alertes.fermer(i),
+            Action::Relancer(nom, r) => {
+                if crate::demo::enabled() {
+                    return;
+                }
+                self.toast(tr!("Relance de « {x} »…", x = nom), false);
+                self.spawn_job(crate::travail::Travail::Relancer(nom, r));
+            }
+            Action::OuvrirPort(port) => {
+                let _ = std::process::Command::new("explorer.exe").arg(format!("http://localhost:{port}")).spawn();
+            }
+            Action::Eco(keys, on) => match self.changer_eco(&keys, on) {
+                (0, _, Some(e)) => self.toast(e, true),
+                (0, _, None) => self.toast(tr!("Processus protégé : le mode efficacité n’y touche pas"), true),
+                (n, _, _) if on => self.toast(tr!("Mode efficacité : {n} processus|Mode efficacité : {n} processus", n = n), false),
+                (n, _, _) => self.toast(tr!("Mode efficacité retiré : {n} processus|Mode efficacité retiré : {n} processus", n = n), false),
+            },
+            Action::EcoRegle(nom, on) => {
+                self.s.eco_regles.retain(|r| !r.eq_ignore_ascii_case(&nom));
+                if on {
+                    self.s.eco_regles.push(nom.clone());
+                }
+                self.s.save();
+                let keys: Vec<Key> = self.snap.as_ref().map(|s| s.procs.iter().filter(|p| p.name.eq_ignore_ascii_case(&nom)).map(|p| p.key).collect()).unwrap_or_default();
+                self.changer_eco(&keys, on);
+                self.toast(if on { tr!("« {x} » toujours en efficacité quand Lookout tourne", x = nom) } else { tr!("« {x} » : règle d’efficacité retirée", x = nom) }, false);
+            }
             Action::Whitelist(rule) => {
                 if !self.s.whitelist.contains(&rule) {
                     self.s.whitelist.push(rule.clone());
@@ -1298,7 +1484,7 @@ impl App {
             }
         }
         if n > 0 {
-            self.log(vec![crate::journal::Rec { t: crate::journal::now(), what: "sieste".into(), name: pr.name.clone(), bytes: freed }]);
+            self.log(vec![crate::journal::Rec { t: crate::journal::now(), what: "sieste".into(), name: pr.name.clone(), bytes: freed, relance: None }]);
         }
         Some((pr.name, n, freed, errs))
     }
@@ -1323,12 +1509,33 @@ impl App {
 
     fn kill_keys(&mut self, keys: &[Key], tree: bool) -> (usize, Vec<String>, u64) {
         let names: Vec<String> = keys.iter().filter_map(|k| self.proc(*k)).map(|p| p.name.to_string()).collect();
+        let mut serveurs = self.serveurs_de(keys, tree);
         let r = self.kill_keys_quiet(keys, tree);
         if r.0 > 0 {
             let name = if names.len() == 1 { names[0].clone() } else { format!("{} processus", names.len()) };
-            self.log(vec![crate::journal::Rec { t: crate::journal::now(), what: "tué".into(), name, bytes: r.2 }]);
+            let t = crate::journal::now();
+            // une ligne pour l'action ; s'il y a plusieurs serveurs, une ligne de plus pour chacun des autres
+            let relance = serveurs.pop().map(|(_, x)| x);
+            let mut recs: Vec<_> = serveurs.into_iter().map(|(n, x)| crate::journal::Rec { t, what: "tué".into(), name: n, bytes: 0, relance: Some(x) }).collect();
+            recs.push(crate::journal::Rec { t, what: "tué".into(), name, bytes: r.2, relance });
+            self.log(recs);
         }
         r
+    }
+
+    /// Serveurs de dev qui vont mourir avec ces processus, avec de quoi les relancer (nom, commande).
+    fn serveurs_de(&self, keys: &[Key], tree: bool) -> Vec<(String, crate::relance::Relance)> {
+        let Some(snap) = &self.snap else { return Vec::new() };
+        let arbre = |k: Key| -> Vec<&Proc> { hunter::kill_order(&snap.procs, k).into_iter().filter_map(|k| self.proc(k)).collect() };
+        let dev = |p: &Proc| hunter::is_dev_tool(&p.name.to_ascii_lowercase());
+        let vises: HashSet<Key> = if tree { keys.iter().flat_map(|k| hunter::kill_order(&snap.procs, *k)).collect() } else { keys.iter().copied().collect() };
+        vises
+            .iter()
+            .filter_map(|k| self.proc(*k))
+            // le plus haut de la chaîne : « npm run dev », pas le vite qu'il a lancé
+            .filter(|p| dev(p) && !p.parent.is_some_and(|q| vises.contains(&q) && self.proc(q).is_some_and(dev)))
+            .filter_map(|p| Some((p.name.to_string(), crate::relance::retenir_arbre(p, arbre(p.key).into_iter())?)))
+            .collect()
     }
 
     fn kill_keys_quiet(&mut self, keys: &[Key], tree: bool) -> (usize, Vec<String>, u64) {
@@ -1389,6 +1596,7 @@ impl App {
         ghosts
             .iter()
             .map(|g| Chasse {
+                relance: if g.fix == Fix::KillTree && !crate::demo::enabled() { self.serveurs_de(&[g.key], true).pop().map(|(_, r)| r) } else { None },
                 name: g.name.clone(),
                 ram: g.ram,
                 remede: match &g.fix {
@@ -1578,6 +1786,84 @@ mod tests {
         assert!(matches!(app.confirm, Some(Confirm::Game)), "liste vide : rien de plus");
     }
 
+    /// Regroupement par programme : une ligne qui additionne, dépliable, et dont la sélection vise tous ses processus.
+    #[test]
+    fn regroupement_par_programme() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Settings::default());
+        app.s.par_appli = true;
+        let p = |pid: u32, nom: &str, mo: u64, fen: bool| {
+            let mut x = crate::demo::proc_vide(pid, nom);
+            x.mem = mo << 20;
+            x.window = fen.then(|| Arc::from("f"));
+            x
+        };
+        let snap = |procs| Arc::new(Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false });
+        let procs = vec![p(4, "nav.exe", 300, false), p(8, "nav.exe", 100, true), p(12, "seul.exe", 350, false), p(16, "nav.exe", 50, false)];
+        app.on_snapshot(snap(procs.clone()));
+        app.rebuild_rows();
+        let g = cle_groupe("nav.exe");
+        assert_eq!(app.row_keys(), vec![g, procs[2].key], "450 Mo avant 350");
+        assert_eq!(app.rows[0].agg.map(|a| (a.mem >> 20, a.count)), Some((450, 3)));
+        assert_eq!(app.rows[0].idx, 1, "le processus principal est celui qui a la fenêtre");
+        app.selected = [g].into_iter().collect();
+        app.cursor = Some(g);
+        assert_eq!(app.targets().iter().map(|k| k.pid).collect::<Vec<_>>(), vec![8, 4, 16]);
+        app.groupes_ouverts.insert(g);
+        app.rebuild_rows();
+        assert_eq!(app.rows.len(), 5);
+        // plus qu'un processus : le groupe disparaît, la sélection aussi
+        app.on_snapshot(snap(vec![procs[0].clone(), procs[2].clone()]));
+        app.rebuild_rows();
+        assert_eq!(app.row_keys(), vec![procs[2].key, procs[0].key]);
+        assert!(app.selected.is_empty() && app.cursor.is_none());
+    }
+
+    /// Mode efficacité : jamais sur un protégé, un agent IA, un autre utilisateur ou l'appelant.
+    #[test]
+    fn efficacite_permise() {
+        let ctx = egui::Context::default();
+        let app = App::new(&ctx, Settings::default());
+        let mut x = crate::demo::proc_vide(100, "outil.exe");
+        let vide = HashSet::new();
+        assert!(app.eco_permis(&x, &vide));
+        assert!(!app.eco_permis(&x, &[x.key].into_iter().collect()));
+        x.cmd = Some(Arc::from(r"node C:\npm\node_modules\@openai\codex\bin\codex.js"));
+        assert!(!app.eco_permis(&x, &vide));
+        assert!(!app.eco_permis(&crate::demo::proc_vide(104, "claude.exe"), &vide));
+        assert!(!app.eco_permis(&crate::demo::proc_vide(108, "explorer.exe"), &vide));
+        let mut s = crate::demo::proc_vide(112, "outil.exe");
+        s.session = 0;
+        assert!(!app.eco_permis(&s, &vide));
+    }
+
+    /// Règle mémorisée sur un processus jetable : appliquée à son apparition, retirée avec la règle.
+    #[test]
+    fn regle_efficacite() {
+        let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
+        // copie à un nom unique : la règle ne peut viser aucun vrai processus
+        let exe = std::env::temp_dir().join(format!("lookout-eco-{}.exe", std::process::id()));
+        std::fs::copy(std::path::Path::new(&std::env::var("WINDIR").unwrap()).join(r"System32\ping.exe"), &exe).unwrap();
+        let mut c = std::process::Command::new(&exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Settings::default());
+        app.s.eco_regles = vec![exe.file_name().unwrap().to_string_lossy().to_uppercase()];
+        let r = sys::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == c.id()).unwrap();
+        let mut p = crate::demo::proc_vide(r.pid, &r.name);
+        p.key.ctime = r.create_time;
+        let s = Snapshot { procs: vec![p.clone()], totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false };
+        app.appliquer_eco(&s, &HashSet::new());
+        assert!(sys::eco_actif(c.id()) && app.eco.contains(&p.key));
+        app.by_key = [(p.key, 0)].into_iter().collect();
+        app.snap = Some(Arc::new(s));
+        assert_eq!(app.changer_eco(&[p.key], false).0, 1);
+        assert!(!sys::eco_actif(c.id()) && app.eco.is_empty());
+        let _ = c.kill();
+        let _ = c.wait();
+        let _ = std::fs::remove_file(exe);
+    }
+
     /// Objectif DIRECTION.md : recherche < 5 ms. 400 faux processus, frappe de « node », puis « :51 ».
     #[test]
     fn recherche_rapide() {
@@ -1604,7 +1890,7 @@ mod tests {
                 ws: 0,
                 disk: 0.0,
                 gpu: 0.0,
-                gpu_mem: 0,
+                gpu_mem: 0, gpu_part: 0,
                 window: None,
                 ports: Arc::from(vec![crate::sys::Port { tcp: true, port: 5000 + i as u16, local_only: true, toutes: false }]),
                 idle_secs: 0.0,

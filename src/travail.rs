@@ -32,6 +32,8 @@ pub enum Remede {
 
 #[derive(Clone, Debug)]
 pub struct Chasse {
+    /// serveur de dev : de quoi le relancer, noté dans le journal
+    pub relance: Option<crate::relance::Relance>,
     pub name: String,
     pub ram: u64,
     pub remede: Remede,
@@ -51,6 +53,8 @@ pub enum Travail {
     Jeu(PlanJeu),
     /// fin du mode jeu : plan restauré, apps réveillées (préchargement)
     Finir,
+    /// relancer un serveur de dev coupé par Lookout (nom, commande)
+    Relancer(String, Box<crate::relance::Relance>),
 }
 
 /// Résultat renvoyé à l'interface.
@@ -116,7 +120,7 @@ pub fn chasser(liste: &[Chasse]) -> (usize, u64, Vec<String>, Vec<Rec>) {
             Ok(b) => {
                 n += 1;
                 freed += b;
-                recs.push(Rec { t: crate::journal::now(), what: "chassé".into(), name: c.name.clone(), bytes: b });
+                recs.push(Rec { t: crate::journal::now(), what: "chassé".into(), name: c.name.clone(), bytes: b, relance: c.relance.clone() });
             }
             Err(e) if !e.is_empty() => errs.push(e),
             Err(_) => {}
@@ -137,7 +141,7 @@ pub fn endormir(cibles: &[Cible]) -> (usize, u64, Vec<Rec>) {
         }
     }
     let t = crate::journal::now();
-    let recs = by.into_iter().filter(|(_, b)| *b > 1 << 20).map(|(name, bytes)| Rec { t, what: "veille".into(), name, bytes }).collect();
+    let recs = by.into_iter().filter(|(_, b)| *b > 1 << 20).map(|(name, bytes)| Rec { t, what: "veille".into(), name, bytes, relance: None }).collect();
     (n, freed, recs)
 }
 
@@ -157,6 +161,14 @@ pub fn executer(t: Travail) -> Fini {
             let (message, erreur, _) = finir();
             Fini { message, erreur, fin: true, ..Default::default() }
         }
+        Travail::Relancer(nom, r) => match crate::relance::lancer(&r, !socle::testmode::enabled(), std::time::Duration::from_secs(2)) {
+            Ok(_) => Fini {
+                message: tr!("« {x} » relancé, sans les variables d’environnement de son ancien terminal", x = nom),
+                journal: vec![Rec { t: crate::journal::now(), what: "relancé".into(), name: nom, bytes: 0, relance: Some(*r) }],
+                ..Default::default()
+            },
+            Err(e) => Fini { message: tr!("« {x} » non relancé : {e}", x = nom, e = e), erreur: true, ..Default::default() },
+        },
     }
 }
 
@@ -186,7 +198,7 @@ fn jouer(plan: PlanJeu) -> Fini {
         match sys::purge_standby() {
             Ok(()) => {
                 parts.push(tr!("cache vidé ({s})", s = human_bytes(before)));
-                journal.push(Rec { t: crate::journal::now(), what: "cache".into(), name: "mémoire en veille".into(), bytes: before });
+                journal.push(Rec { t: crate::journal::now(), what: "cache".into(), name: "mémoire en veille".into(), bytes: before, relance: None });
             }
             Err(e) => errs.push(e),
         }

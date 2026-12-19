@@ -14,12 +14,14 @@ mod journal;
 mod origine;
 mod pdh;
 mod qol;
+mod relance;
 mod sampler;
 mod startup;
 mod surveillance;
 mod sys;
 mod travail;
 mod ui;
+mod vue_ports;
 mod winfo;
 
 /// Tests qui lancent de vrais processus jetables : un à la fois (sinon la sieste de projet
@@ -444,8 +446,11 @@ fn capture_offscreen(path: &str) -> i32 {
     let mut app = app::App::new(&ctx, settings);
     let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
     let mut px32: Vec<u32> = vec![0; w * h];
+    let mut menu = 0;
+    let mut images = 0;
     let t0 = Instant::now();
     loop {
+        images += 1;
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32 / ppp, h as f32 / ppp))),
             time: Some(t0.elapsed().as_secs_f64()),
@@ -455,6 +460,17 @@ fn capture_offscreen(path: &str) -> i32 {
         // VIGIE_SURVOL=x,y (points) : pointeur posé dans egui (aucune souris Windows), pour montrer un survol
         if let Some((x, y)) = std::env::var("VIGIE_SURVOL").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
             raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        }
+        // VIGIE_MENU=x,y (points) : clic droit posé dans egui, pour montrer le menu d'une ligne
+        if let Some((x, y)) = std::env::var("VIGIE_MENU").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
+            let pos = egui::pos2(x, y);
+            if menu < 3 && app.snap.is_some() && !app.rows_dirty {
+                raw.events.push(egui::Event::PointerMoved(pos));
+                if menu > 0 {
+                    raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: menu == 1, modifiers: Default::default() });
+                }
+                menu += 1;
+            }
         }
         let out = ctx.run_ui(raw, |ui| {
             app.debut_image(ui.ctx());
@@ -470,7 +486,7 @@ fn capture_offscreen(path: &str) -> i32 {
             renderer.render(&mut target, &prims, &out.textures_delta, out.pixels_per_point);
         }
         let fond_pret = app.hab.fond_actif().source.est_uni() || app.hab.calques().is_some();
-        let ready = app.hist.cpu.0.len() >= 4 && !app.rows_dirty && fond_pret;
+        let ready = app.hist.cpu.0.len() >= 4 && !app.rows_dirty && fond_pret && images >= 8;
         if std::env::var_os("VIGIE_CAPTURE_TRACE").is_some() {
             eprintln!("{:.1} s : mesures {} lignes à refaire {} fond {}", t0.elapsed().as_secs_f32(), app.hist.cpu.0.len(), app.rows_dirty, fond_pret);
         }

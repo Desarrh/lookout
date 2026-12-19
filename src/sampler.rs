@@ -39,6 +39,8 @@ pub struct Proc {
     pub disk: f64,
     pub gpu: f32,
     pub gpu_mem: u64,
+    /// mémoire GPU partagée : prise dans la RAM
+    pub gpu_part: u64,
     pub window: Option<Arc<str>>,
     pub ports: Arc<[Port]>,
     /// secondes depuis la dernière activité CPU notable
@@ -59,12 +61,24 @@ pub struct Totals {
     pub standby: Option<u64>,
     pub gpu: f32,
     pub gpu_mem: u64,
+    /// carte principale : mémoire dédiée totale (0 = inconnue), utilisée, et partagée avec la RAM
+    pub vram_total: u64,
+    pub vram: u64,
+    pub vram_part: u64,
     pub disk_read: f64,
     pub disk_write: f64,
     pub net_rx: f64,
     pub net_tx: f64,
     pub threads: u32,
     pub handles: u32,
+}
+
+impl Totals {
+    /// La mémoire vidéo est pleine et le reste part dans la RAM, bien plus lente : les jeux saccadent.
+    /// Au repos, la part partagée est normale (~0,3 Go) : il faut les deux.
+    pub fn vram_deborde(&self) -> bool {
+        self.vram_total > 0 && self.vram >= self.vram_total / 10 * 9 && self.vram_part >= 512 << 20
+    }
 }
 
 pub struct Snapshot {
@@ -153,9 +167,12 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
         }
         let t_ports = t0.elapsed();
         // En arrière-plan (fenêtre réduite) : pas de compteurs PDH (GPU, disque, réseau ≈ 2,6 ms),
-        // on garde les dernières valeurs. Restent la lecture noyau (pics de RAM des jeux, chasseur)
+        // on garde les dernières valeurs, sauf la mémoire vidéo (pic des jeux). Restent la lecture noyau (pics de RAM des jeux, chasseur)
         // et les fenêtres ; les ports une mesure sur trois.
         let pdhs = if background {
+            if let Some(p) = pdh.as_mut() {
+                p.memoire(&mut last_pdh);
+            }
             last_pdh.clone()
         } else {
             let s = pdh.as_mut().map(|p| p.sample()).unwrap_or_default();
@@ -230,6 +247,7 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                 disk,
                 gpu: pdhs.gpu.get(&r.pid).copied().unwrap_or(0.0),
                 gpu_mem: gm,
+                gpu_part: pdhs.gpu_part.get(&r.pid).copied().unwrap_or(0),
                 window: wins.get(&r.pid).map(|s| Arc::from(s.as_str())),
                 ports: ports.get(&r.pid).cloned().unwrap_or_else(|| empty_ports.clone()),
                 idle_secs: now.duration_since(last_active).as_secs_f32(),
@@ -250,6 +268,9 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
             standby,
             gpu: pdhs.gpu_total,
             gpu_mem: if pdhs.gpu_mem_total > 0 { pdhs.gpu_mem_total } else { gpu_mem_total },
+            vram_total: sys::vram_totale(),
+            vram: pdhs.vram,
+            vram_part: pdhs.vram_part,
             disk_read: pdhs.disk_read,
             disk_write: pdhs.disk_write,
             net_rx: pdhs.net_rx,

@@ -223,6 +223,8 @@ pub struct GamePeak {
     pub name: String,
     /// pic de RAM privée de l'arbre du jeu (octets)
     pub peak: u64,
+    /// pic de mémoire vidéo (octets), débordement en RAM compris
+    pub vram: u64,
     /// dernière fois vu (secondes Unix)
     pub seen: u64,
     /// chemin complet de l'exe (pour retrouver un jeu par son dossier d'installation)
@@ -276,7 +278,9 @@ pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc:
         if p.parent.and_then(|k| snap.procs.iter().find(|x| x.key == k)).and_then(|pp| pp.path.as_deref()).map(is_game_path).unwrap_or(false) {
             continue;
         }
-        let mut ram = p.mem;
+        let deborde = snap.totals.vram_deborde();
+        let video = |p: &Proc| p.gpu_mem + if deborde { p.gpu_part } else { 0 };
+        let (mut ram, mut vram) = (p.mem, video(p));
         let mut stack: Vec<Key> = vec![p.key];
         let mut n = 0;
         while let Some(k) = stack.pop() {
@@ -286,10 +290,11 @@ pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc:
             }
             for c in kids.get(&k).into_iter().flatten() {
                 ram += c.mem;
+                vram += video(c);
                 stack.push(c.key);
             }
         }
-        let e = peaks.entry(game_key(path)).or_insert_with(|| GamePeak { name: desc(path).unwrap_or_else(|| p.name.trim_end_matches(".exe").to_string()), peak: 0, seen: now, path: String::new() });
+        let e = peaks.entry(game_key(path)).or_insert_with(|| GamePeak { name: desc(path).unwrap_or_else(|| p.name.trim_end_matches(".exe").to_string()), peak: 0, vram: 0, seen: now, path: String::new() });
         if e.path != path {
             e.path = path.to_string();
             changed = true;
@@ -300,6 +305,10 @@ pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc:
         let ram = ram.max(p.peak_ws);
         if ram > e.peak {
             e.peak = ram;
+            changed = true;
+        }
+        if vram > e.vram {
+            e.vram = vram;
             changed = true;
         }
         if now.saturating_sub(e.seen) > 60 {
@@ -325,6 +334,11 @@ pub fn find_game<'a>(peaks: &'a HashMap<String, GamePeak>, arg: &str) -> Option<
     peaks.iter().filter(|(_, g)| g.path.to_lowercase().starts_with(&dir)).max_by_key(|(_, g)| g.peak)
 }
 
+/// Mémoire vidéo qu'il manque pour retrouver le pic du jeu. Pas de marge : un jeu remplit ce qu'on lui laisse.
+pub fn manque_vram(pic: u64, totale: u64, utilisee: u64) -> u64 {
+    pic.saturating_sub(totale.saturating_sub(utilisee))
+}
+
 /// Ce qu'il manque pour jouer : pic du jeu − RAM disponible (0 si ça passe).
 pub fn missing(peak: u64, available: u64) -> u64 {
     // marge de 10 % : Windows et le pilote graphique prennent aussi leur part
@@ -343,8 +357,8 @@ mod tests {
     #[test]
     fn jeu_par_dossier() {
         let mut m = HashMap::new();
-        m.insert("cyberpunk2077.exe".to_string(), GamePeak { name: "Cyberpunk 2077".into(), peak: 9 << 30, seen: 1, path: r"J:\SteamLibrary\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe".into() });
-        m.insert("redprelauncher.exe".to_string(), GamePeak { name: "x".into(), peak: 1 << 20, seen: 1, path: r"J:\SteamLibrary\steamapps\common\Cyberpunk 2077\REDprelauncher.exe".into() });
+        m.insert("cyberpunk2077.exe".to_string(), GamePeak { name: "Cyberpunk 2077".into(), peak: 9 << 30, vram: 0, seen: 1, path: r"J:\SteamLibrary\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe".into() });
+        m.insert("redprelauncher.exe".to_string(), GamePeak { name: "x".into(), peak: 1 << 20, vram: 0, seen: 1, path: r"J:\SteamLibrary\steamapps\common\Cyberpunk 2077\REDprelauncher.exe".into() });
         assert_eq!(find_game(&m, r"j:\steamlibrary\steamapps\common\cyberpunk 2077\").map(|(k, _)| k.as_str()), Some("cyberpunk2077.exe"));
         assert_eq!(find_game(&m, "Cyberpunk2077.exe").map(|(_, g)| g.peak), Some(9 << 30));
         assert!(find_game(&m, r"J:\SteamLibrary\steamapps\common\Cyberpunk").is_none());
@@ -357,6 +371,14 @@ mod tests {
         assert!(!is_game_path(r"C:\Program Files (x86)\Steam\steam.exe"));
         assert_eq!(missing(10 << 30, 12 << 30), 0);
         assert_eq!(missing(10 << 30, 10 << 30), 1 << 30);
+        assert_eq!(manque_vram(7 << 30, 8 << 30, 2 << 30), 1 << 30);
+        assert_eq!(manque_vram(5 << 30, 8 << 30, 2 << 30), 0);
+        // débordement : carte pleine ET part en RAM anormale
+        let t = |v: u64, p: u64| crate::sampler::Totals { vram_total: 8 << 30, vram: v << 20, vram_part: p << 20, ..Default::default() };
+        assert!(t(7600, 900).vram_deborde());
+        assert!(!t(7600, 300).vram_deborde(), "part partagée normale");
+        assert!(!t(3000, 900).vram_deborde(), "il reste de la place sur la carte");
+        assert!(!crate::sampler::Totals { vram: 9, vram_part: 1 << 30, ..Default::default() }.vram_deborde(), "taille inconnue");
     }
 }
 
@@ -468,7 +490,7 @@ mod famille_tests {
             ws: 0,
             disk: 0.0,
             gpu: 0.0,
-            gpu_mem: 0,
+            gpu_mem: 0, gpu_part: 0,
             window: fen.then(|| Arc::from("Appli")),
             ports: Arc::from(Vec::new()),
             idle_secs: 0.0,

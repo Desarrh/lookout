@@ -71,6 +71,11 @@ pub fn surveillance(now: u64, procs: &[Proc], suivi: &mut crate::fuites::Suivi, 
         fenetre,
         projet: projet.map(|(a, b)| (a.to_string(), b.to_string())),
     };
+    if std::env::var_os("VIGIE_VRAM").is_some() {
+        let causes = vec![cause("starfall.exe", 6.6, 7300, true, None), cause("browser.exe", 1.5, 4166, true, None)];
+        alertes.injecter(Alerte { metrique: Metrique::Vram, valeur: 1.49, t: now - 60, causes, chasseur: 0, differee: false });
+        return;
+    }
     alertes.injecter(Alerte {
         metrique: Metrique::Ram,
         valeur: 93.0,
@@ -79,6 +84,83 @@ pub fn surveillance(now: u64, procs: &[Proc], suivi: &mut crate::fuites::Suivi, 
         chasseur: 600 * MB,
         differee: false,
     });
+}
+
+/// Origine inventée des processus de la démo (« Pourquoi ça tourne ? », vue Ports).
+pub fn origine(k: Key) -> Option<crate::origine::Origine> {
+    use crate::origine::{Maillon, Origine, Projet, Source, outil};
+    let ligne = |pid: u32| ROWS.iter().find(|r| r.0 == pid);
+    let r = ligne(k.pid)?;
+    // même date de création que dans `snapshot` : décalée du PID
+    let ctime = |pid: u32| k.ctime + (pid as i64 - k.pid as i64) * 10_000_000;
+    let (mut ancetres, mut haut) = (Vec::new(), r.1);
+    while let Some(p) = ligne(haut) {
+        ancetres.push(Maillon { pid: p.0, ctime: ctime(p.0), nom: p.2.into() });
+        haut = p.1;
+    }
+    let (source, nom) = match k.pid {
+        6077 => (Source::Terminal, Some("terminal.exe")),
+        5240 => (Source::Editeur, Some("editor.exe")),
+        8820 | 9010 => (Source::ParentDisparu, None),
+        9300 => (Source::TachePlanifiee, Some("Budget API")),
+        8100 => (Source::Demarrage, Some("Chat")),
+        _ if r.10 => (Source::Service, Some("Schedule")),
+        _ => (Source::Bureau, None),
+    };
+    let projet = r.4.split_once(r"D:\Projects\").map(|(_, p)| {
+        let n: String = p.chars().take_while(|c| !matches!(c, '\\' | ' ')).collect();
+        let d = format!(r"D:\Projects\{n}");
+        Projet { nom: n, dossier: d.clone(), depot: Some(d), branche: Some(if k.pid == 6077 { "feature/forecast" } else { "main" }.into()) }
+    });
+    Some(Origine { source, source_nom: nom.map(String::from), orphelin: source == Source::ParentDisparu, ancetres, dossier_travail: projet.as_ref().map(|p| p.dossier.clone()), outil: outil(r.2, Some(r.4), None), projet })
+}
+
+/// Journal de la démo : deux serveurs coupés, à relancer.
+pub fn journal() -> Vec<crate::journal::Rec> {
+    let rec = |il_y_a: u64, name: &str, mo: u64, cmd: &str, dossier: &str, port: u16| crate::journal::Rec {
+        t: crate::journal::now() - il_y_a,
+        what: "chassé".into(),
+        name: name.into(),
+        bytes: mo * MB,
+        relance: Some(crate::relance::Relance { exe: format!(r"D:\Tools\node\{name}"), cmd: cmd.into(), dossier: dossier.into(), ports: vec![port] }),
+    };
+    vec![
+        rec(90_000, "python.exe", 210, "python manage.py runserver 8080", r"D:\Projects\book-club", 8080),
+        rec(2_700, "node.exe", 640, r"node node_modules\next\dist\bin\next dev", r"D:\Projects\travel-blog", 3001),
+    ]
+}
+
+/// Processus factice pour les tests.
+#[cfg(test)]
+pub fn proc_vide(pid: u32, nom: &str) -> Proc {
+    Proc {
+        key: Key { pid, ctime: pid as i64 },
+        ppid: 0,
+        parent: None,
+        name: Arc::from(nom),
+        path: None,
+        cmd: None,
+        session: crate::sys::current_session(),
+        threads: 1,
+        handles: 1,
+        base_prio: 8,
+        suspended: false,
+        cpu: 0.0,
+        cpu_time: 0,
+        mem: 0,
+        commit: 0,
+        peak_ws: 0,
+        ws: 0,
+        disk: 0.0,
+        gpu: 0.0,
+        gpu_mem: 0,
+        gpu_part: 0,
+        window: None,
+        ports: Arc::from(Vec::new()),
+        idle_secs: 0.0,
+        age_secs: 0.0,
+        idle_min: false,
+    }
 }
 
 fn noise(i: u64, t: u64) -> f32 {
@@ -91,9 +173,8 @@ fn noise(i: u64, t: u64) -> f32 {
 fn snapshot(t: u64) -> Snapshot {
     let session = crate::sys::current_session();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    // capture : dates de création figées au 1er appel, sinon les clés (pid, création) changent à
+    // dates de création figées au 1er appel, sinon les clés (pid, création) changent à
     // chaque seconde et la confirmation « Nettoyer ? » ne retrouve plus ses fantômes
-    #[cfg(feature = "capture")]
     let now = {
         static T0: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
         *T0.get_or_init(|| now)
@@ -105,6 +186,8 @@ fn snapshot(t: u64) -> Snapshot {
     let chasses = CHASSES.lock().unwrap().clone();
     #[cfg(not(feature = "capture"))]
     let chasses: Vec<u32> = Vec::new();
+    // captures : `VIGIE_VRAM=1` fait déborder la mémoire vidéo
+    let deborde = std::env::var_os("VIGIE_VRAM").is_some();
     let liberes: u64 = ROWS.iter().filter(|r| chasses.contains(&r.0)).map(|r| r.7 * MB).sum();
     let procs: Vec<Proc> = ROWS
         .iter()
@@ -133,15 +216,18 @@ fn snapshot(t: u64) -> Snapshot {
                 ws: mem + mem / 5,
                 disk: if idle > 0.0 { 0.0 } else { (cpu * wave * 40_000.0) as f64 },
                 gpu: if name == "starfall.exe" { 62.0 + 10.0 * noise(7, t) } else if name == "browser.exe" && cmd.contains("gpu") { 3.0 * wave } else { 0.0 },
-                gpu_mem: if name == "starfall.exe" { 3 * GB } else { 0 },
+                gpu_mem: if name == "starfall.exe" { 5 * GB + 300 * MB } else if cmd.contains("gpu") { 1500 * MB } else { 0 },
+                gpu_part: if name == "starfall.exe" && deborde { 1300 * MB } else { 0 },
                 window: s(win),
-                ports: ports.iter().map(|&port| Port { tcp: true, port, local_only: true, toutes: false }).collect(),
+                ports: ports.iter().map(|&port| Port { tcp: true, port, local_only: port != 8000, toutes: port == 8000 }).collect(),
                 idle_secs: idle,
                 age_secs: (30_000 - pid) as f32,
                 idle_min: false,
             }
         })
         .collect();
+    let monte = |max: f32, de: f32| (((t as f32 - de) / 40.0).clamp(0.0, 1.0) * max * GB as f32) as u64;
+    let vague = (GB as f32 * 0.12 * (t as f32 / 7.0).sin()) as i64;
     let phase = t as f32 / 9.0;
     let cpu = 22.0 + 9.0 * phase.sin() + 6.0 * noise(1, t);
     let mem_total = 32 * GB;
@@ -154,7 +240,10 @@ fn snapshot(t: u64) -> Snapshot {
         commit_limit: 40 * GB,
         standby: Some(7 * GB),
         gpu: 58.0 + 12.0 * (phase * 1.3).sin().abs() + 4.0 * noise(2, t),
-        gpu_mem: 4 * GB,
+        gpu_mem: 5 * GB,
+        vram_total: 8 * GB,
+        vram: if deborde { (3 * GB + monte(4.8, 10.0)).min(8 * GB - 150 * MB) } else { (5 * GB as i64 + vague) as u64 },
+        vram_part: if deborde { 300 * MB + monte(1.2, 52.0) } else { 310 * MB },
         disk_read: 2.5e6 * (1.2 + (t as f64 / 6.0).sin() * (t as f64 / 17.0).cos()) + 4.0e5 * noise(3, t) as f64,
         disk_write: 1.2e6 * (1.1 + (t as f64 / 8.0).cos()) + 2.0e5 * noise(4, t) as f64,
         net_rx: 6.0e5 * (1.2 + (t as f64 / 5.0).sin() * (t as f64 / 23.0).sin()) + 1.0e5 * noise(5, t) as f64,

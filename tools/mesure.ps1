@@ -2,7 +2,7 @@
 # fenetre de test invisible (--test-hors-ecran du socle : opacite 0, sans focus, priorite basse),
 # donnees dans target\test-data-mesure (VIGIE_DATA_DIR), 15 s de chauffe puis 60 s au repos.
 # Usage : powershell -File tools\mesure.ps1 [-reduite]   (-reduite : fenetre reduite sans activation)
-param([switch]$reduite, [string]$exe = "$PSScriptRoot\..\target\release\vigie.exe")
+param([switch]$reduite, [string]$exe = "$PSScriptRoot\..\target\release\Lookout.exe")
 $data = Join-Path $PSScriptRoot "..\target\test-data-mesure"
 New-Item -ItemType Directory -Force $data | Out-Null
 $env:VIGIE_DATA_DIR = (Resolve-Path $data).Path

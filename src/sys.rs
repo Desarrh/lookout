@@ -628,6 +628,52 @@ pub fn set_priority(pid: u32, ctime: i64, p: Prio) -> Result<(), String> {
     Ok(())
 }
 
+/// Mode efficacité de Windows 11 (EcoQoS) : fréquence basse et cœurs économes. Comme le Gestionnaire
+/// des tâches, la priorité « normale » passe aussi à « faible » ; la couper rend l'inverse.
+pub fn set_eco(pid: u32, ctime: i64, on: bool) -> Result<(), String> {
+    let h = open_checked(pid, ctime, th::PROCESS_SET_INFORMATION, "modifier")?;
+    let s = th::PROCESS_POWER_THROTTLING_STATE {
+        Version: th::PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        // 0 : Windows décide de nouveau tout seul
+        ControlMask: if on { th::PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+        StateMask: if on { th::PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    if unsafe { th::SetProcessInformation(h.0, th::ProcessPowerThrottling, (&s as *const th::PROCESS_POWER_THROTTLING_STATE).cast(), std::mem::size_of_val(&s) as u32) } == 0 {
+        return Err(last_err());
+    }
+    let (de, a) = if on { (th::NORMAL_PRIORITY_CLASS, th::IDLE_PRIORITY_CLASS) } else { (th::IDLE_PRIORITY_CLASS, th::NORMAL_PRIORITY_CLASS) };
+    if unsafe { th::GetPriorityClass(h.0) } == de {
+        unsafe { th::SetPriorityClass(h.0, a) };
+    }
+    Ok(())
+}
+
+/// Le processus est-il en mode efficacité (demandé par lui-même, par Windows ou par nous) ?
+pub fn eco_actif(pid: u32) -> bool {
+    let Some(h) = open(pid, th::PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
+    let mut s = th::PROCESS_POWER_THROTTLING_STATE { Version: th::PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: 0, StateMask: 0 };
+    let ok = unsafe { th::GetProcessInformation(h.0, th::ProcessPowerThrottling, (&mut s as *mut th::PROCESS_POWER_THROTTLING_STATE).cast(), std::mem::size_of_val(&s) as u32) };
+    ok != 0 && s.StateMask & s.ControlMask & th::PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0
+}
+
+/// Mémoire dédiée de la carte graphique principale, lue une fois dans le registre (la carte n'est pas
+/// réveillée). 0 si inconnue.
+pub fn vram_totale() -> u64 {
+    use windows_sys::Win32::System::Registry::*;
+    static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        (0..16)
+            .filter_map(|i| {
+                let cle = format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}");
+                let (mut v, mut n) = (0u64, 8u32);
+                let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, wide(&cle).as_ptr(), wide("HardwareInformation.qwMemorySize").as_ptr(), RRF_RT_ANY, std::ptr::null_mut(), (&mut v as *mut u64).cast(), &mut n) };
+                (r == 0).then_some(v)
+            })
+            .max()
+            .unwrap_or(0)
+    })
+}
+
 /// Demande poliment aux fenêtres de se fermer (comme cliquer sur ×). Renvoie false s'il n'y en a aucune.
 pub fn close_gracefully(pid: u32) -> bool {
     let ws = top_windows_of(pid);
@@ -1134,6 +1180,17 @@ mod action_tests {
         let r = query_processes(&mut buf).into_iter().find(|r| r.pid == pid).unwrap();
         assert!(r.suspended, "devrait être suspendu");
         suspend(pid, ct, false).unwrap();
+        // mode efficacité : posé, lu, puis rendu tel quel (priorité comprise)
+        let prio = |buf: &mut Vec<u8>| Prio::from_base(query_processes(buf).into_iter().find(|r| r.pid == pid).unwrap().base_prio);
+        set_priority(pid, ct, Prio::Normal).unwrap();
+        assert!(!eco_actif(pid));
+        set_eco(pid, ct, true).unwrap();
+        assert!(eco_actif(pid));
+        assert_eq!(prio(&mut buf), Prio::Idle);
+        set_eco(pid, ct, false).unwrap();
+        assert!(!eco_actif(pid));
+        assert_eq!(prio(&mut buf), Prio::Normal);
+        assert!(set_eco(pid, ct + 1, true).is_err(), "un PID réutilisé doit être refusé");
         set_priority(pid, ct, Prio::BelowNormal).unwrap();
         assert!(kill(pid, ct + 1).is_err(), "un PID réutilisé doit être refusé");
         let r = query_processes(&mut buf).into_iter().find(|r| r.pid == pid).unwrap();

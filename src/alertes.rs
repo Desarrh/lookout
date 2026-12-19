@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub enum Metrique {
     Ram,
     Cpu,
+    /// mémoire vidéo pleine, qui déborde dans la RAM
+    Vram,
 }
 
 impl Metrique {
@@ -31,6 +33,7 @@ pub struct Reglages {
     /// 0 = alerte désactivée
     pub ram_seuil: u32,
     pub cpu_seuil: u32,
+    pub vram: bool,
     /// durée au-dessus du seuil avant d'alerter (s)
     pub duree_s: u64,
     /// délai avant de ré-alerter pour la même mesure (s)
@@ -42,6 +45,8 @@ impl Reglages {
         match m {
             Metrique::Ram => self.ram_seuil,
             Metrique::Cpu => self.cpu_seuil,
+            // la mesure vaut 100 quand ça déborde, 0 sinon
+            Metrique::Vram => self.vram as u32 * 50,
         }
     }
 }
@@ -74,8 +79,8 @@ pub struct Alerte {
 
 #[derive(Default)]
 pub struct Alertes {
-    depuis: [Option<u64>; 2],
-    derniere: [Option<u64>; 2],
+    depuis: [Option<u64>; 3],
+    derniere: [Option<u64>; 3],
     pub visibles: Vec<Alerte>,
     differees: Vec<Alerte>,
     /// dernières alertes (mémoire seulement)
@@ -87,8 +92,8 @@ pub struct Alertes {
 impl Alertes {
     /// À appeler à chaque instantané. `construire` n'est appelée qu'au déclenchement ; elle
     /// renvoie `None` quand il ne reste aucune cause à montrer (tout est ignoré).
-    pub fn evaluer(&mut self, now: u64, ram: f32, cpu: f32, silence: bool, r: &Reglages, mut construire: impl FnMut(Metrique) -> Option<Alerte>) {
-        for (m, val) in [(Metrique::Ram, ram), (Metrique::Cpu, cpu)] {
+    pub fn evaluer(&mut self, now: u64, ram: f32, cpu: f32, vram_deborde: bool, silence: bool, r: &Reglages, mut construire: impl FnMut(Metrique) -> Option<Alerte>) {
+        for (m, val) in [(Metrique::Ram, ram), (Metrique::Cpu, cpu), (Metrique::Vram, if vram_deborde { 100.0 } else { 0.0 })] {
             let i = m.i();
             let seuil = r.seuil(m) as f32;
             if r.seuil(m) == 0 {
@@ -106,7 +111,10 @@ impl Alertes {
                 {
                     self.derniere[i] = Some(now);
                     a.t = now;
-                    a.valeur = val;
+                    // mémoire vidéo : `construire` a déjà mis les Go débordés
+                    if m != Metrique::Vram {
+                        a.valeur = val;
+                    }
                     a.differee = silence;
                     if silence {
                         self.differees.push(a);
@@ -175,6 +183,7 @@ pub fn causes(procs: &[Proc], m: Metrique, ignore: &[String], intouchables: &Has
         let v = match m {
             Metrique::Ram => p.mem as f64,
             Metrique::Cpu => p.cpu as f64,
+            Metrique::Vram => (p.gpu_mem + p.gpu_part) as f64,
         };
         let c = par_nom.entry(p.name.to_ascii_lowercase()).or_insert_with(|| Cause { nom: p.name.to_string(), valeur: 0.0, cles: Vec::new(), fermable: true, fenetre: false, projet: None });
         c.valeur += v;
@@ -202,7 +211,7 @@ mod tests {
     const MO: u64 = 1 << 20;
 
     fn reg() -> Reglages {
-        Reglages { ram_seuil: 90, cpu_seuil: 90, duree_s: 120, delai_s: 1800 }
+        Reglages { ram_seuil: 90, cpu_seuil: 90, vram: true, duree_s: 120, delai_s: 1800 }
     }
 
     fn alerte(m: Metrique) -> Option<Alerte> {
@@ -230,7 +239,7 @@ mod tests {
             ws: 0,
             disk: 0.0,
             gpu: 0.0,
-            gpu_mem: 0,
+            gpu_mem: 0, gpu_part: 0,
             window: None,
             ports: Arc::from(Vec::new()),
             idle_secs: 0.0,
@@ -242,8 +251,26 @@ mod tests {
     /// Une mesure par seconde de `a` à `b`, valeur constante.
     fn serie(al: &mut Alertes, a: u64, b: u64, ram: f32, cpu: f32, silence: bool, r: &Reglages) {
         for t in a..b {
-            al.evaluer(t, ram, cpu, silence, r, alerte);
+            al.evaluer(t, ram, cpu, false, silence, r, alerte);
         }
+    }
+
+    /// Débordement de la mémoire vidéo pendant un jeu : montré une fois le jeu fini, puis coupé par le réglage.
+    #[test]
+    fn memoire_video() {
+        let mut al = Alertes::default();
+        for t in 0..130 {
+            al.evaluer(t, 10.0, 10.0, true, true, &reg(), |m| alerte(m).map(|a| Alerte { valeur: 1.4, ..a }));
+        }
+        assert!(al.visibles.is_empty());
+        al.evaluer(130, 10.0, 10.0, false, false, &reg(), alerte);
+        assert!(al.visibles.len() == 1 && al.visibles[0].metrique == Metrique::Vram && al.visibles[0].differee);
+        assert_eq!(al.visibles[0].valeur, 1.4);
+        let mut al = Alertes::default();
+        for t in 0..400 {
+            al.evaluer(t, 10.0, 10.0, true, false, &Reglages { vram: false, ..reg() }, alerte);
+        }
+        assert!(al.visibles.is_empty());
     }
 
     #[test]
@@ -326,11 +353,11 @@ mod tests {
         al.fermer(0);
         let mut al = Alertes::default();
         for t in 0..300 {
-            al.evaluer(t, 95.0, 0.0, false, &reg(), |_| None);
+            al.evaluer(t, 95.0, 0.0, false, false, &reg(), |_| None);
         }
         assert!(al.visibles.is_empty(), "aucune cause à montrer : silence");
         // et pas de délai consommé : dès qu'une cause existe, l'alerte part
-        al.evaluer(301, 95.0, 0.0, false, &reg(), alerte);
+        al.evaluer(301, 95.0, 0.0, false, false, &reg(), alerte);
         assert_eq!(al.visibles.len(), 1);
     }
 
@@ -400,7 +427,7 @@ mod tests {
         let r = reg();
         let t = std::time::Instant::now();
         for i in 0..100_000u64 {
-            al.evaluer(i, 40.0, 10.0, false, &r, alerte);
+            al.evaluer(i, 40.0, 10.0, false, false, &r, alerte);
         }
         let ns = t.elapsed().as_secs_f64() * 1e9 / 100_000.0;
         eprintln!("alertes : evaluer = {ns:.0} ns par mesure");

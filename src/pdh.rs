@@ -6,9 +6,13 @@ use windows_sys::Win32::System::Performance::*;
 
 pub struct Pdh {
     query: PDH_HQUERY,
+    /// mémoire vidéo seule, dans sa propre requête : encore mesurée pendant un jeu en plein écran
+    query_mem: PDH_HQUERY,
     gpu_engine: Option<PDH_HCOUNTER>,
     gpu_mem: Option<PDH_HCOUNTER>,
     gpu_adapter_mem: Option<PDH_HCOUNTER>,
+    gpu_part: Option<PDH_HCOUNTER>,
+    gpu_adapter_part: Option<PDH_HCOUNTER>,
     disk_read: Option<PDH_HCOUNTER>,
     disk_write: Option<PDH_HCOUNTER>,
     net_rx: Option<PDH_HCOUNTER>,
@@ -25,6 +29,11 @@ pub struct Sample {
     pub gpu_total: f32,
     /// mémoire dédiée réellement utilisée sur les adaptateurs
     pub gpu_mem_total: u64,
+    /// pid → mémoire GPU partagée (prise dans la RAM)
+    pub gpu_part: HashMap<u32, u64>,
+    /// carte la plus utilisée : mémoire dédiée, mémoire partagée
+    pub vram: u64,
+    pub vram_part: u64,
     pub disk_read: f64,
     pub disk_write: f64,
     pub net_rx: f64,
@@ -41,15 +50,24 @@ impl Pdh {
         if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut q) } != 0 {
             return None;
         }
-        let add = |path: &str| -> Option<PDH_HCOUNTER> {
+        let mut qm: PDH_HQUERY = std::ptr::null_mut();
+        if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut qm) } != 0 {
+            unsafe { PdhCloseQuery(q) };
+            return None;
+        }
+        let ajouter = |q: PDH_HQUERY, path: &str| -> Option<PDH_HCOUNTER> {
             let mut c: PDH_HCOUNTER = std::ptr::null_mut();
             (unsafe { PdhAddEnglishCounterW(q, wide(path).as_ptr(), 0, &mut c) } == 0).then_some(c)
         };
+        let add = |path: &str| ajouter(q, path);
         let mut p = Pdh {
             query: q,
+            query_mem: qm,
             gpu_engine: None,
             gpu_mem: None,
             gpu_adapter_mem: None,
+            gpu_part: None,
+            gpu_adapter_part: None,
             disk_read: add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"),
             disk_write: add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"),
             net_rx: add(r"\Network Interface(*)\Bytes Received/sec"),
@@ -58,8 +76,10 @@ impl Pdh {
         };
         if gpu {
             p.gpu_engine = add(r"\GPU Engine(*)\Utilization Percentage");
-            p.gpu_mem = add(r"\GPU Process Memory(*)\Dedicated Usage");
-            p.gpu_adapter_mem = add(r"\GPU Adapter Memory(*)\Dedicated Usage");
+            p.gpu_mem = ajouter(qm, r"\GPU Process Memory(*)\Dedicated Usage");
+            p.gpu_adapter_mem = ajouter(qm, r"\GPU Adapter Memory(*)\Dedicated Usage");
+            p.gpu_part = ajouter(qm, r"\GPU Process Memory(*)\Shared Usage");
+            p.gpu_adapter_part = ajouter(qm, r"\GPU Adapter Memory(*)\Shared Usage");
         }
         unsafe { PdhCollectQueryData(q) };
         Some(p)
@@ -141,31 +161,45 @@ impl Pdh {
             }
             s.gpu_total = per_engine.values().fold(0.0f64, |a, &b| a.max(b)).min(100.0) as f32;
         }
-        if let Some(c) = self.gpu_adapter_mem {
-            let mut t = 0u64;
-            self.array(c, PDH_FMT_LARGE, |_, v| t += v.max(0.0) as u64);
-            s.gpu_mem_total = t;
-        }
-        if let Some(c) = self.gpu_mem {
+        self.memoire(&mut s);
+        s
+    }
+
+    /// Mémoire vidéo seule (dédiée et partagée, par processus et par carte), le reste de `s` inchangé.
+    pub fn memoire(&mut self, s: &mut Sample) {
+        let (Some(carte), Some(carte_part)) = (self.gpu_adapter_mem, self.gpu_adapter_part) else { return };
+        unsafe { PdhCollectQueryData(self.query_mem) };
+        // une instance par carte (luid_0x…_phys_0) : la plus utilisée est celle qui affiche et qui joue
+        let mut cartes: HashMap<String, (u64, u64)> = HashMap::new();
+        self.array(carte, PDH_FMT_LARGE, |n, v| cartes.entry(n.to_string()).or_default().0 += v.max(0.0) as u64);
+        self.array(carte_part, PDH_FMT_LARGE, |n, v| cartes.entry(n.to_string()).or_default().1 += v.max(0.0) as u64);
+        s.gpu_mem_total = cartes.values().map(|c| c.0).sum();
+        (s.vram, s.vram_part) = cartes.values().copied().max().unwrap_or_default();
+        let part_totale: u64 = cartes.values().map(|c| c.1).sum();
+        for (c, borne, map) in [(self.gpu_mem, s.gpu_mem_total, &mut s.gpu_mem), (self.gpu_part, part_totale, &mut s.gpu_part)] {
+            map.clear();
+            let Some(c) = c else { continue };
             self.array(c, PDH_FMT_LARGE, |name, v| {
                 if let Some(pid) = name.strip_prefix("pid_").and_then(|r| r.split('_').next()).and_then(|p| p.parse::<u32>().ok()) {
-                    *s.gpu_mem.entry(pid).or_default() += v.max(0.0) as u64;
+                    *map.entry(pid).or_default() += v.max(0.0) as u64;
                 }
             });
             // Windows renvoie parfois des valeurs absurdes (allocations partagées comptées en entier) :
-            // un processus ne peut pas dépasser ce qu'utilise l'adaptateur.
-            if s.gpu_mem_total > 0 {
-                for v in s.gpu_mem.values_mut() {
-                    *v = (*v).min(s.gpu_mem_total);
+            // un processus ne peut pas dépasser ce qu'utilise la carte.
+            if borne > 0 {
+                for v in map.values_mut() {
+                    *v = (*v).min(borne);
                 }
             }
         }
-        s
     }
 }
 
 impl Drop for Pdh {
     fn drop(&mut self) {
-        unsafe { PdhCloseQuery(self.query) };
+        unsafe {
+            PdhCloseQuery(self.query);
+            PdhCloseQuery(self.query_mem);
+        }
     }
 }

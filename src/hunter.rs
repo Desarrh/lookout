@@ -640,7 +640,7 @@ mod tests {
             ws: 300 << 20,
             disk: 0.0,
             gpu: 0.0,
-            gpu_mem: 0,
+            gpu_mem: 0, gpu_part: 0,
             window: None,
             ports: Arc::from(Vec::new()),
             idle_secs: 3600.0,

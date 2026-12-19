@@ -63,6 +63,22 @@ Aussi dans la palette (« Endormir le projet … »).
 Ubisoft, Xbox… (section « Jeux » du chasseur). Le mode « avant de jouer » affiche pour le dernier jeu « ça passe » ou
 « il te manque 1,4 Go » (pic + 10 % de marge − RAM disponible).
 
+**Pourquoi ça tourne ?** — dans le volet de détails : la chaîne des processus parents (cliquables), ce qui l’a lancé (service, tâche planifiée,
+démarrage de Windows, terminal, éditeur, agent IA, Docker), le projet, la branche git, l’outil et le dossier de travail.
+
+**Ports** (Ctrl+6) — les serveurs de dev en écoute : projet, outil (Next.js, Vite, Django…), branche, depuis quand, orphelin ou non, et un
+avertissement quand un serveur écoute sur 0.0.0.0 (visible depuis le réseau). En dessous, les serveurs **coupés par Lookout** ces 7 derniers jours, avec
+« Relancer » : même commande, même dossier, nouveau terminal. Pas restitués : les variables d’environnement de l’ancien terminal, son affichage et
+ce que le serveur avait en mémoire. Une commande qui contient un mot de passe ou un jeton n’est jamais gardée.
+
+**Mode efficacité** (clic droit) — comme dans Windows 11, pour un processus, ou « toujours » pour un programme : la règle est appliquée à chaque
+lancement tant que Lookout tourne. Jamais sur un processus protégé, un service ou un agent IA.
+
+**Mémoire vidéo** — courbes dédiée et partagée dans Performances, alerte quand la carte est pleine et déborde dans la RAM, pic retenu par jeu et
+« il te manque X Go de mémoire vidéo » avant de jouer.
+
+**Regrouper par programme** — une ligne par programme, qui additionne ses processus, comme dans Windows 11. Le choix est à côté de « arbre » et « liste ».
+
 **Boîte noire** (V4) — survoler un graphique de Performances (processeur, mémoire, GPU, disque) montre les 5 coupables de cet
 instant ; un clic l'épingle sous les graphiques, même si les processus sont morts depuis.
 
@@ -92,7 +108,7 @@ La colonne montre aussi, pour le dernier jeu suivi, le besoin (pic + 10 %) face 
 |---|---|
 | Ctrl+K (ou Ctrl+P) | Palette de commandes floue (« jeu », « admin », nom d'un processus…) |
 | Taper / Ctrl+F | Recherche floue (accents, initiales, fautes) : nom, description, PID, titre, ligne de commande, `:3000` = qui écoute sur ce port. Suggestions (↓), Tab complète, historique |
-| Ctrl+1 / 2 / 3 / 4 / 5 (ou Ctrl+Maj+P / F / G / D) | Processus / Chasseur / Performances / Démarrage / Surveillance — marche en AZERTY |
+| Ctrl+1 / 2 / 3 / 4 / 5 / 6 (ou Ctrl+Maj+P / F / G / D) | Processus / Chasseur / Performances / Démarrage / Surveillance / Ports — marche en AZERTY |
 | ↑ ↓ PgPréc PgSuiv Début Fin (+Maj) | Naviguer (étendre la sélection) ; ← → replier / déplier |
 | Entrée | Basculer vers la fenêtre |
 | Suppr / Maj+Suppr | Terminer / terminer l'arborescence |
@@ -193,6 +209,11 @@ Lookout is a very light Windows task manager written in Rust, with a built-in **
 - **Flight recorder:** hover a performance graph to see the top five processes at that moment.
 - **Leaks and alerts (Ctrl+5):** spots a process whose memory keeps climbing for hours (+X MB in Y h, with its curve) and warns when total RAM or CPU stays too high, naming the cause and offering an action. Nothing is ever done automatically, protected processes are never offered for closing, and alerts stay silent while you game.
 - **Updates:** a "vX.Y.Z" pill appears in the top bar when a newer version exists (one click installs and restarts); the new version is tried first and the old one comes back if it crashes.
+- **Why is it running?** The details pane shows what started a process (service, scheduled task, terminal, editor, AI agent…), its parents, project, git branch, and dev tool.
+- **Ports (Ctrl+6):** dev servers with their project, framework, age, orphan status, and a warning when one listens on 0.0.0.0. Servers Lookout ended can be restarted with the same command and folder; the old terminal's environment variables are not restored.
+- **Efficiency mode:** right-click a process, or save a rule for a program. Never applied to protected processes or AI agents.
+- **Video memory:** dedicated and shared graphs, an alert when the card spills into RAM, and "you are X GB short" before you play.
+- **Group by program:** one line per program, like Windows 11.
 - **Startup apps:** see how much RAM each one uses and turn it off without uninstalling it.
 
 Lookout renders on the CPU, so it never wakes your graphics card while you play. It uses about 37 MB of RAM with the window open and 13 MB when minimized.

@@ -10,6 +10,9 @@ pub struct Rec {
     pub what: String,
     pub name: String,
     pub bytes: u64,
+    /// serveur de dev coupé : de quoi le relancer
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relance: Option<crate::relance::Relance>,
 }
 
 pub fn now() -> u64 {
