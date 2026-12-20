@@ -1170,10 +1170,11 @@ mod action_tests {
     #[test]
     fn suspend_priority_kill() {
         let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut child = crate::jetable("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         let pid = child.id();
         std::thread::sleep(std::time::Duration::from_millis(300));
         let ct = query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == pid).unwrap().create_time;
+        assert!(!windows().contains_key(&pid), "un processus de test ne doit jamais ouvrir de console visible");
         suspend(pid, ct, true).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
         let mut buf = Vec::new();
@@ -1209,7 +1210,7 @@ mod trim_tests {
     fn trim_frees_working_set() {
         let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
         // un processus qui touche ~100 Mo puis attend
-        let mut child = std::process::Command::new("powershell")
+        let mut child = crate::jetable("powershell")
             .args(["-NoProfile", "-Command", "$b = New-Object byte[] 100000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 20"])
             .spawn()
             .unwrap();
@@ -1228,7 +1229,7 @@ mod reveil_tests {
     #[test]
     fn trim_then_prefetch() {
         let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut child = std::process::Command::new("powershell")
+        let mut child = crate::jetable("powershell")
             .args(["-NoProfile", "-Command", "$b = New-Object byte[] 100000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 20"])
             .spawn()
             .unwrap();

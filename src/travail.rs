@@ -311,7 +311,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         unsafe { std::env::set_var("VIGIE_DATA_DIR", &dir) };
         let mut kids: Vec<std::process::Child> = (0..2)
-            .map(|_| std::process::Command::new("powershell").args(["-NoProfile", "-Command", "$b = New-Object byte[] 30000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 20"]).spawn().unwrap())
+            .map(|_| crate::jetable("powershell").args(["-NoProfile", "-Command", "$b = New-Object byte[] 30000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 20"]).spawn().unwrap())
             .collect();
         std::thread::sleep(std::time::Duration::from_secs(3));
         let raws = sys::query_processes(&mut Vec::new());

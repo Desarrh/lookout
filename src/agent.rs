@@ -292,7 +292,7 @@ mod tests {
         std::fs::create_dir_all(d.join("sous")).unwrap();
         std::fs::write(d.join("sous").join("tenu.txt"), "x").unwrap();
         std::fs::write(d.join("libre.txt"), "x").unwrap();
-        let mut c = std::process::Command::new("node").args(["-e", "require('fs').openSync('sous/tenu.txt','r');setTimeout(()=>{},30000)"]).current_dir(&d).spawn().unwrap();
+        let mut c = crate::jetable("node").args(["-e", "require('fs').openSync('sous/tenu.txt','r');setTimeout(()=>{},30000)"]).current_dir(&d).spawn().unwrap();
         // node peut mettre plusieurs secondes à démarrer sur une machine chargée
         let tenu = d.join("sous").join("tenu.txt");
         for _ in 0..150 {

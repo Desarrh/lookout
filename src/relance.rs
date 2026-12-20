@@ -112,7 +112,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lookout relance {}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("mon serveur.js"), "require('http').createServer((q,r)=>r.end()).listen(48131,'127.0.0.1')").unwrap();
-        let mut c = std::process::Command::new("node").arg("mon serveur.js").current_dir(&d).spawn().unwrap();
+        let mut c = crate::jetable("node").arg("mon serveur.js").current_dir(&d).spawn().unwrap();
         let ecoute = |pid: u32| crate::sys::ports().get(&pid).is_some_and(|p| p.iter().any(|x| x.port == 48131));
         let attendre = |pid: u32| (0..300).any(|_| ecoute(pid) || { std::thread::sleep(Duration::from_millis(100)); false });
         assert!(attendre(c.id()));

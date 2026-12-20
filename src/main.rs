@@ -29,6 +29,17 @@ mod winfo;
 #[cfg(test)]
 pub static TEST_PROCESSUS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Processus jetable des tests, **sans fenêtre de console**. L'exe de test est une appli à fenêtre
+/// (`windows_subsystem`) : sans ce drapeau, Windows ouvre une console visible qui prend le focus,
+/// même par-dessus un jeu (règle n° 0).
+#[cfg(test)]
+pub fn jetable(exe: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new(exe);
+    c.creation_flags(0x0800_0000);
+    c
+}
+
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -672,9 +683,8 @@ fn init_langue(choix: &str) {
 #[test]
 #[ignore]
 fn essai_mise_a_jour() {
-    use std::process::Command;
     let sha = |p: &std::path::Path| {
-        let o = Command::new("certutil").arg("-hashfile").arg(p).arg("SHA256").output().unwrap();
+        let o = jetable("certutil").arg("-hashfile").arg(p).arg("SHA256").output().unwrap();
         String::from_utf8_lossy(&o.stdout).lines().nth(1).unwrap_or("").replace(' ', "").to_lowercase()
     };
     let attendu = std::env::var("LOOKOUT_ESSAI_ATTENDU").unwrap_or_default().to_lowercase();
@@ -688,7 +698,7 @@ fn essai_mise_a_jour() {
             std::fs::copy(&me, dir.join(n)).unwrap();
         }
         // 1. l'exe de test se met à jour tout seul
-        let st = Command::new(dir.join(nom)).args(["essai_mise_a_jour_interne", "--ignored", "--exact", "--nocapture"]).env("LOOKOUT_ESSAI", "interne").status().unwrap();
+        let st = jetable(dir.join(nom)).args(["essai_mise_a_jour_interne", "--ignored", "--exact", "--nocapture"]).env("LOOKOUT_ESSAI", "interne").status().unwrap();
         assert!(st.success(), "mise à jour interne échouée ({nom})");
         let nouveau = sha(&dir.join(nom));
         eprintln!("{nom} après mise à jour : {nouveau}");
@@ -696,7 +706,7 @@ fn essai_mise_a_jour() {
             assert_eq!(nouveau, attendu, "l'exe obtenu n'est pas celui de la release ({nom})");
         }
         // 2. la nouvelle version tourne, sans fenêtre visible ni donnée de l'utilisateur
-        let mut enfant = Command::new(dir.join(nom)).arg("--apres-maj").env("SOCLE_TEST", "1").env("APPDATA", dir.join("appdata")).env("LOCALAPPDATA", dir.join("appdata")).spawn().unwrap();
+        let mut enfant = jetable(dir.join(nom)).arg("--apres-maj").env("SOCLE_TEST", "1").env("APPDATA", dir.join("appdata")).env("LOCALAPPDATA", dir.join("appdata")).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_secs(12));
         assert!(enfant.try_wait().unwrap().is_none(), "la nouvelle version s'est arrêtée ({nom})");
         let essai = dir.join(format!("{nom}.essai"));

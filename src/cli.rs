@@ -510,7 +510,7 @@ mod couper_tests {
         let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
         let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp-couper.js");
         std::fs::write(&js, "require('http').createServer((q,r)=>r.end()).listen(48129,'127.0.0.1')").unwrap();
-        let mut child = std::process::Command::new("node").arg(&js).spawn().unwrap();
+        let mut child = crate::jetable("node").arg(&js).spawn().unwrap();
         let pid = child.id();
         let t0 = std::time::Instant::now();
         while !sys::ports().get(&pid).map(|p| p.iter().any(|x| x.port == 48129)).unwrap_or(false) && t0.elapsed().as_secs() < 30 {

@@ -1900,7 +1900,7 @@ mod tests {
         // copie à un nom unique : la règle ne peut viser aucun vrai processus
         let exe = std::env::temp_dir().join(format!("lookout-eco-{}.exe", std::process::id()));
         std::fs::copy(std::path::Path::new(&std::env::var("WINDIR").unwrap()).join(r"System32\ping.exe"), &exe).unwrap();
-        let mut c = std::process::Command::new(&exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut c = crate::jetable(&exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, Settings::default());

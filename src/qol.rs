@@ -394,7 +394,7 @@ mod sieste_tests {
         unsafe { std::env::set_var("VIGIE_DATA_DIR", &dir) };
         let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp-sieste.js");
         std::fs::write(&js, "setInterval(()=>{},1e6)").unwrap();
-        let mut child = std::process::Command::new("node").arg(&js).spawn().unwrap();
+        let mut child = crate::jetable("node").arg(&js).spawn().unwrap();
         let pid = child.id();
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, Settings::default());
@@ -444,7 +444,7 @@ mod sieste_tests {
         unsafe { std::env::set_var("VIGIE_DATA_DIR", &data) };
         let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp-pause-cli.js");
         std::fs::write(&js, "setInterval(()=>{},1e6)").unwrap();
-        let mut child = std::process::Command::new("node").arg(&js).spawn().unwrap();
+        let mut child = crate::jetable("node").arg(&js).spawn().unwrap();
         let pid = child.id();
         std::thread::sleep(std::time::Duration::from_secs(3));
         let suspended = |pid: u32| crate::sys::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == pid).map(|r| r.suspended).unwrap_or(false);
