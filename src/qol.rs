@@ -454,7 +454,11 @@ mod sieste_tests {
         assert_eq!(crate::commande_projet(true, r"C:\Windows"), 2, "un dossier hors de C:\\Dev n'est pas un projet");
         assert!(!suspended(pid), "rien touché par un refus");
         assert_eq!(crate::commande_projet(true, &projet.to_lowercase().replace('\\', "/")), 0);
-        assert!(suspended(pid), "node devrait être suspendu par --pause-projet");
+        if !suspended(pid) {
+            let a = crate::app_sans_fenetre();
+            let _ = child.kill();
+            panic!("node devrait être suspendu par --pause-projet : mesure {:?}, projets {:?}, racine {}", a.snap.as_ref().map(|s| s.procs.iter().find(|p| p.key.pid == pid).map(|p| (p.cmd.clone(), p.session, p.parent, p.window.clone()))), a.projects, a.s.dev_root);
+        }
         assert_eq!(crate::commande_projet(false, projet), 0);
         assert!(!suspended(pid), "node devrait être repris par --reveil-projet");
         let _ = child.kill();

@@ -200,7 +200,7 @@ impl App {
         if self.ghosts.is_empty() {
             texte(ui, pos2(r.right() + 18.0, gy), Align2::LEFT_CENTER, tr!("rien à récupérer"), f(16.0), p.muted);
         } else {
-            texte(ui, pos2(r.right() + 18.0, gy - 10.0), Align2::LEFT_CENTER, tr!("récupérables sans fermer une seule fenêtre"), f(16.0), p.text);
+            texte(ui, pos2(r.right() + 18.0, gy - 10.0), Align2::LEFT_CENTER, tr!("récupérables"), f(16.0), p.text);
             let sur: u64 = self.ghosts.iter().filter(|g| g.safe).map(|g| g.ram).sum();
             let mut a_decider: Vec<String> = Vec::new();
             for g in self.ghosts.iter().filter(|g| !g.safe) {
@@ -215,7 +215,7 @@ impl App {
             }
             let mut parts = Vec::new();
             if sur > 0 {
-                parts.push(tr!("{s} sûrs déjà cochés", s = go(sur)));
+                parts.push(tr!("{s} sûrs", s = go(sur)));
             }
             if !a_decider.is_empty() {
                 let liste = if a_decider.len() > 3 { format!("{}…", a_decider[..3].join(", ")) } else { a_decider.join(", ") };
@@ -223,7 +223,7 @@ impl App {
             }
             let sub = parts.join(" · ");
             let sr = texte(ui, pos2(r.right() + 18.0, gy + 13.0 * k), Align2::LEFT_CENTER, &sub, f(12.5), p.muted);
-            ui.interact(sr, ui.id().with("regles"), Sense::hover()).on_hover_text(tr!("« Sûr » : orphelin ou démon conçu pour se relancer, inactif depuis plusieurs minutes. Jamais proposés : services, Windows, Lookout, Claude Code, VS Code, Steam, Discord, l’explorateur."));
+            ui.interact(sr, ui.id().with("regles"), Sense::hover()).on_hover_text(tr!("Sûr : orphelin ou démon inactif, qui se relance seul"));
         }
 
         // --- mémoire physique, à l'échelle ---
@@ -238,16 +238,13 @@ impl App {
             let windows = t.mem_used.saturating_sub(apps + fant);
             let dispo = tot.saturating_sub(t.mem_used);
             texte(ui, pos2(x0, by), Align2::LEFT_CENTER, &tr!("Mémoire physique").to_uppercase(), fb(10.5), p.muted);
-            let droite = match t.standby {
-                Some(sb) => tr!("{t} {u} · {a} utilisés · {c} en cache · {l} libres", t = go1(tot), u = u_go(), a = go1(t.mem_used), c = go1(sb.min(dispo)), l = go1(dispo.saturating_sub(sb))),
-                None => tr!("{t} {u} · {a} utilisés · {d} disponibles", t = go1(tot), u = u_go(), a = go1(t.mem_used), d = go1(dispo)),
-            };
+            let droite = format!("{} / {} {}", go1(t.mem_used), go1(tot), u_go());
             texte(ui, pos2(x1, by), Align2::RIGHT_CENTER, &droite, f(11.5), p.muted);
             let bar = Rect::from_min_max(pos2(x0, by + 12.0 * k), pos2(x1, by + 34.0 * k));
-            let mut segs: Vec<(&str, u64, Color32)> = vec![(tr!("Tes apps"), apps, p.text.gamma_multiply(0.62)), (tr!("Windows et services"), windows, p.text.gamma_multiply(0.36)), (tr!("Fantômes"), fant, p.accent)];
+            let mut segs: Vec<(&str, u64, Color32)> = vec![(tr!("Tes apps"), apps, p.text.gamma_multiply(0.62)), (tr!("Windows"), windows, p.text.gamma_multiply(0.36)), (tr!("Fantômes"), fant, p.accent)];
             match t.standby {
                 Some(sb) => {
-                    segs.push((tr!("En veille (cache)"), sb.min(dispo), p.text.gamma_multiply(0.14)));
+                    segs.push((tr!("Cache"), sb.min(dispo), p.text.gamma_multiply(0.14)));
                     segs.push((tr!("Libre"), dispo.saturating_sub(sb), Color32::TRANSPARENT));
                 }
                 None => segs.push((tr!("Disponible"), dispo, Color32::TRANSPARENT)),
@@ -378,7 +375,7 @@ impl App {
 
         // --- barre d'action ---
         hl(ui, m.left(), m.right(), ay, p.border);
-        let lib = tr!("Nettoyer la sélection · {s}", s = go(sel_ram));
+        let lib = tr!("Nettoyer · {s}", s = go(sel_ram));
         let g = galley(ui, &lib, fb(12.5), p.on_accent);
         let bt = Rect::from_min_size(pos2(x0, ay + 12.0), vec2(33.0 + g.size().x + 15.0, 30.0));
         let actif = !sel.is_empty() && self.busy == 0;
@@ -388,7 +385,7 @@ impl App {
         let fg = if actif { p.on_accent } else { p.muted };
         icone(ui, pos2(bt.left() + 17.0, bt.center().y), 15.0, Icon::Broom, fg);
         texte(ui, pos2(bt.left() + 33.0, bt.center().y), Align2::LEFT_CENTER, &lib, fb(12.5), fg);
-        if resp.on_hover_text(tr!("Termine chaque processus coché avec ses descendants, après confirmation")).clicked() {
+        if resp.on_hover_text(tr!("Avec leurs descendants, après confirmation")).clicked() {
             acts.push(Action::Clean(sel.clone()));
         }
         let mut milieu = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(bt.right() + 16.0, bt.top()), pos2(x1 - 110.0, bt.bottom()))).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -397,7 +394,7 @@ impl App {
         } else if self.busy > 0 {
             milieu.label(egui::RichText::new(tr!("Nettoyage en cours…")).size(12.0).color(p.muted));
         } else if !self.ghosts.is_empty() {
-            milieu.label(egui::RichText::new(tr!("{a} cochés sur {b}", a = sel.len(), b = self.ghosts.len())).size(12.0).color(p.muted));
+            milieu.label(egui::RichText::new(tr!("{a} / {b}", a = sel.len(), b = self.ghosts.len())).size(12.0).color(p.muted));
         }
         if !self.ghosts.is_empty() {
             let tous = self.ghosts.iter().all(|g| self.checked.get(&g.key).copied().unwrap_or(false));
@@ -441,7 +438,7 @@ impl App {
         let jeux = &self.s.game_peaks;
         ui.interact(rt, ui.id().with("jeux"), Sense::hover()).on_hover_ui(|ui| {
             if jeux.is_empty() {
-                ui.label(tr!("Lookout retient le pic de RAM de chaque jeu lancé depuis Steam, Epic, GOG, Riot, EA, Ubisoft, Xbox…"));
+                ui.label(tr!("Les jeux lancés apparaissent ici"));
                 return;
             }
             let mut v: Vec<&crate::qol::GamePeak> = jeux.values().collect();
@@ -462,7 +459,7 @@ impl App {
         });
         y += 22.0 * k;
         if let Some(g) = &jeu {
-            let mut sous = vec![tr!("dernier jeu vu le {d}", d = date_courte(g.seen))];
+            let mut sous = vec![tr!("vu le {d}", d = date_courte(g.seen))];
             if let Some(b) = boutique(&g.path) {
                 sous.push(b.to_string());
             }
@@ -475,16 +472,19 @@ impl App {
         let apres = dispo + safe_ram;
         let mut barres: Vec<(&str, u64, Color32)> = Vec::new();
         if let Some(b) = besoin {
-            barres.push((tr!("Besoin : pic + 10 % de marge"), b, p.text.gamma_multiply(0.55)));
+            barres.push((tr!("Besoin"), b, p.text.gamma_multiply(0.55)));
         }
-        barres.push((tr!("Disponible maintenant"), dispo, p.live));
-        barres.push((tr!("Disponible après nettoyage des sûrs"), apres, p.accent));
+        barres.push((tr!("Disponible"), dispo, p.live));
+        barres.push((tr!("Après nettoyage"), apres, p.accent));
         let plus_grand = barres.iter().map(|b| b.1).max().unwrap_or(0) as f64 / GO;
         let pas = if plus_grand > 16.0 { 8.0 } else { 4.0 };
         let echelle = ((plus_grand / pas).ceil().max(1.0) * pas) as f32;
         let haut_barres = y;
         for (t, v, c) in &barres {
-            texte(ui, pos2(x0, y), Align2::LEFT_CENTER, t, f(12.0), p.text);
+            let r = texte(ui, pos2(x0, y), Align2::LEFT_CENTER, t, f(12.0), p.text);
+            if *t == tr!("Besoin") {
+                ui.interact(r, ui.id().with("besoin"), Sense::hover()).on_hover_text(tr!("Pic de RAM du jeu, plus 10 %"));
+            }
             texte(ui, pos2(x1, y), Align2::RIGHT_CENTER, &format!("{} {}", go1(*v), u_go()), fb(12.5), p.text);
             let b = Rect::from_min_size(pos2(x0, y + 10.0 * k), vec2(w, 9.0));
             ui.painter().rect_filled(b, cr(0.0), p.text.gamma_multiply(0.07));
@@ -511,13 +511,13 @@ impl App {
             y += 22.0 * k;
             let manque = b.saturating_sub(dispo);
             if manque > 0 {
-                texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Il te manque {s}.", s = go(manque)), fb(15.0), p.live);
+                texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Il manque {s}", s = go(manque)), fb(15.0), p.live);
                 y += 20.0 * k;
                 let reste = b.saturating_sub(apres);
-                let t = if reste == 0 { tr!("Après nettoyage : ça passe, avec {s} de marge.", s = go(apres - b)) } else { tr!("Après nettoyage : il manque encore {s}.", s = go(reste)) };
+                let t = if reste == 0 { tr!("Après nettoyage : {s} de marge", s = go(apres - b)) } else { tr!("Après nettoyage : il manque {s}", s = go(reste)) };
                 texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &t, f(12.5), p.text);
             } else {
-                texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Ça passe, avec {s} de marge.", s = go(dispo - b)), fb(15.0), p.add);
+                texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Ça passe : {s} de marge", s = go(dispo - b)), fb(15.0), p.add);
                 y += 20.0 * k;
             }
             y += 20.0 * k;
@@ -536,22 +536,22 @@ impl App {
                 y -= 14.0 * k;
             }
             let (t, c) = if manque > 0 {
-                (tr!("Il te manque {s} de mémoire vidéo (pic {p}).", s = go(manque), p = go(g.vram)), p.live)
+                (tr!("Il manque {s} de mémoire vidéo", s = go(manque)), p.live)
             } else {
-                (tr!("Mémoire vidéo : ça passe (pic {p}).", p = go(g.vram)), p.text)
+                (tr!("Mémoire vidéo : ça passe").to_string(), p.text)
             };
-            let aide = if g.vram > totale { tr!("Ce jeu veut plus que ta carte ({t}) : baisse la qualité des textures.", t = go(totale)) } else { tr!("{l} libres sur {t}. Ferme un navigateur ou une appli 3D pour en rendre.", l = go(totale.saturating_sub(utilisee)), t = go(totale)) };
+            let aide = if g.vram > totale { tr!("Plus que ta carte ({t}) : baisse les textures", t = go(totale)) } else { tr!("{l} libres sur {t}", l = go(totale.saturating_sub(utilisee)), t = go(totale)) };
             let l = socle::ui::trunc(ui, &t, f(12.5), c, w);
             let r = Rect::from_min_size(pos2(x0, y - 4.0 * k - l.size().y / 2.0), l.size());
             ui.painter().galley(r.min, l, c);
-            ui.interact(r, ui.id().with("vram"), Sense::hover()).on_hover_text(aide);
+            ui.interact(r, ui.id().with("vram"), Sense::hover()).on_hover_text(format!("{}. {aide}", tr!("pic {s}", s = go(g.vram))));
             y += 18.0 * k;
         }
         hl(ui, x0, x1, y, p.border);
         y += 18.0 * k;
 
         // --- ce que fait le mode jeu : quatre étapes réelles, un clic les inclut ou les exclut ---
-        texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Ce que fait le mode jeu").to_uppercase(), fb(10.5), p.muted);
+        texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Étapes").to_uppercase(), fb(10.5), p.muted);
         y += 12.0 * k;
         let veille = self.trim_candidates();
         let mut noms: Vec<String> = Vec::new();
@@ -568,20 +568,20 @@ impl App {
         let standby = self.snap.as_ref().and_then(|s| s.totals.standby);
         let plan = self.plan();
         let etapes: [(bool, bool, &str, String); 4] = [
-            (self.s.game_kill, !safe.is_empty(), tr!("Chasser les fantômes sûrs"), tr!("{n} cibles · {s}|{n} cibles · {s}", n = safe.len(), s = go(safe_ram))),
+            (self.s.game_kill, !safe.is_empty(), tr!("Fantômes sûrs"), tr!("{n} cibles · {s}|{n} cibles · {s}", n = safe.len(), s = go(safe_ram))),
             (
                 self.s.game_trim,
                 !veille.is_empty(),
-                tr!("Mettre en veille les apps en fond"),
-                if veille.is_empty() { tr!("aucune app en fond").to_string() } else { format!("{} · {}", noms.iter().take(3).cloned().collect::<Vec<_>>().join(", "), tr!("jusqu’à {s}", s = go(veille_ws))) },
+                tr!("Apps en fond"),
+                if veille.is_empty() { tr!("aucune").to_string() } else { format!("{} · {}", noms.iter().take(3).cloned().collect::<Vec<_>>().join(", "), tr!("jusqu’à {s}", s = go(veille_ws))) },
             ),
             (
                 self.s.game_purge,
                 self.elevated,
-                tr!("Vider la mémoire en veille"),
+                tr!("Vider le cache"),
                 match (standby, self.elevated) {
                     (Some(b), true) => tr!("{s} de cache", s = go(b)),
-                    _ => tr!("sauté : demande l’admin").to_string(),
+                    _ => tr!("admin requis").to_string(),
                 },
             ),
             (
@@ -610,7 +610,7 @@ impl App {
             }
             let g = socle::ui::trunc(ui, sub, f(11.5), p.muted, w - 18.0);
             ui.painter().galley(pos2(x0 + 18.0, y + 28.0 * k - g.size().y / 2.0), g, p.muted);
-            if resp.on_hover_text(if *choisi { tr!("Inclus : cliquer pour l’exclure") } else { tr!("Exclu : cliquer pour l’inclure") }).clicked() {
+            if resp.on_hover_text(if *choisi { tr!("Inclus") } else { tr!("Exclu") }).clicked() {
                 bascule = Some(i);
             }
             y += 40.0 * k;
@@ -634,7 +634,7 @@ impl App {
         if !self.game_active {
             texte(ui, pos2(bt.right() - 12.0, bt.center().y), Align2::RIGHT_CENTER, &self.touches("game"), f(11.5), fg.gamma_multiply(0.75));
         }
-        let aide = if self.game_active { tr!("Restaure le plan d’alimentation et réveille les apps mises en veille") } else { tr!("« Quitter » restaure le plan et réveille les apps.") };
+        let aide = if self.game_active { tr!("Restaure le plan, réveille les apps") } else { tr!("« Quitter » remet tout comme avant") };
         if resp.on_hover_text(aide).clicked() {
             acts.push(if self.game_active { Action::GameExit } else { Action::GameMode });
         }
@@ -657,7 +657,7 @@ impl App {
             }
         }
         let semaine: u64 = jours.iter().sum();
-        texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Récupéré · 7 derniers jours").to_uppercase(), fb(10.5), p.muted);
+        texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("Récupéré · 7 jours").to_uppercase(), fb(10.5), p.muted);
         texte(ui, pos2(x1, y), Align2::RIGHT_CENTER, &go(semaine), fb(12.5), p.text);
         let g = Rect::from_min_max(pos2(x0 + 26.0, y + 16.0 * k), pos2(x1, rp.bottom() - 58.0));
         if g.height() >= 40.0 {
@@ -684,7 +684,7 @@ impl App {
             let journal = &self.journal;
             ui.interact(g, ui.id().with("journal"), Sense::hover()).on_hover_ui(|ui| {
                 if journal.is_empty() {
-                    ui.label(egui::RichText::new(tr!("Rien de nettoyé ces 7 derniers jours.")).color(p.muted));
+                    ui.label(egui::RichText::new(tr!("Rien")).color(p.muted));
                     return;
                 }
                 egui::Grid::new("jr").num_columns(4).spacing(vec2(16.0, 3.0)).show(ui, |ui| {
@@ -701,8 +701,8 @@ impl App {
         let mut top: Vec<(&str, (u64, usize))> = par_nom.into_iter().collect();
         top.sort_by(|a, b| b.1.0.cmp(&a.1.0));
         let bas = match top.first() {
-            Some((n, (b, c))) => tr!("Coupable n°1 : {x} — {s} en {n} fois|Coupable n°1 : {x} — {s} en {n} fois", x = crate::ui::journal_name(n), s = go(*b), n = c),
-            None => tr!("Rien de nettoyé ces 7 derniers jours.").to_string(),
+            Some((n, (b, _))) => tr!("N° 1 : {x} · {s}", x = crate::ui::journal_name(n), s = go(*b)),
+            None => tr!("Rien").to_string(),
         };
         let gb = socle::ui::trunc(ui, &bas, f(12.0), p.muted, w);
         ui.painter().galley(pos2(x0, rp.bottom() - 18.0 - gb.size().y / 2.0), gb, p.muted);

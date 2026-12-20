@@ -58,6 +58,10 @@ pub fn retirer(pid: u32) {
 /// Surveillance de la démo : deux fuites et une alerte RAM inventées (rien de la machine).
 pub fn surveillance(now: u64, procs: &[Proc], suivi: &mut crate::fuites::Suivi, alertes: &mut crate::alertes::Alertes) {
     use crate::alertes::{Alerte, Cause, Metrique};
+    // captures : `VIGIE_CALME=1`, ni fuite ni alerte
+    if std::env::var_os("VIGIE_CALME").is_some() {
+        return;
+    }
     let cle = |pid: u32| procs.iter().find(|p| p.key.pid == pid).map_or(Key { pid, ctime: 1 }, |p| p.key);
     let serie = |depart: u64, par_ech: u64, n: u64| -> Vec<(u64, u64)> { (0..n).map(|i| (now - (n - 1 - i) * crate::fuites::PAS_S, (depart + i * par_ech + (i * 7919 % 13)) * MB)).collect() };
     suivi.injecter(cle(4144), "browser.exe", serie(520, 8, 110));

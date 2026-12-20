@@ -163,7 +163,7 @@ pub fn executer(t: Travail) -> Fini {
         }
         Travail::Relancer(nom, r) => match crate::relance::lancer(&r, !socle::testmode::enabled(), std::time::Duration::from_secs(2)) {
             Ok(_) => Fini {
-                message: tr!("« {x} » relancé, sans les variables d’environnement de son ancien terminal", x = nom),
+                message: tr!("« {x} » relancé, sans ses anciennes variables d’environnement", x = nom),
                 journal: vec![Rec { t: crate::journal::now(), what: "relancé".into(), name: nom, bytes: 0, relance: Some(*r) }],
                 ..Default::default()
             },

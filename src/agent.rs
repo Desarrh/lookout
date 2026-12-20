@@ -293,7 +293,14 @@ mod tests {
         std::fs::write(d.join("sous").join("tenu.txt"), "x").unwrap();
         std::fs::write(d.join("libre.txt"), "x").unwrap();
         let mut c = std::process::Command::new("node").args(["-e", "require('fs').openSync('sous/tenu.txt','r');setTimeout(()=>{},30000)"]).current_dir(&d).spawn().unwrap();
-        std::thread::sleep(Duration::from_millis(1200));
+        // node peut mettre plusieurs secondes à démarrer sur une machine chargée
+        let tenu = d.join("sous").join("tenu.txt");
+        for _ in 0..150 {
+            if sys::utilisateurs_de(std::slice::from_ref(&tenu)).is_ok_and(|u| !u.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
         let s = |p: PathBuf| p.to_string_lossy().into_owned();
         let pids = |v: &Value| v["processus"].as_array().unwrap().iter().map(|p| p["pid"].as_u64().unwrap() as u32).collect::<Vec<_>>();
         let (v, code) = qui_utilise(&s(d.join("sous").join("tenu.txt")));

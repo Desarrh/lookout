@@ -29,9 +29,9 @@ fn valeur_cause(m: Metrique, v: f64) -> String {
 /// Phrase d'une alerte : « RAM à 93 % depuis plus de 3 min ».
 pub fn texte_alerte(a: &Alerte, minutes: u32) -> String {
     let base = match a.metrique {
-        Metrique::Ram => tr!("RAM à {v} depuis plus de {d} min", v = pct_int(a.valeur), d = minutes),
-        Metrique::Cpu => tr!("Processeur à {v} depuis plus de {d} min", v = pct_int(a.valeur), d = minutes),
-        Metrique::Vram => tr!("Mémoire vidéo pleine : {s} débordent dans la RAM, les jeux peuvent saccader", s = human_bytes((a.valeur as f64 * (1u64 << 30) as f64) as u64)),
+        Metrique::Ram => tr!("RAM à {v} · {d} min", v = pct_int(a.valeur), d = minutes),
+        Metrique::Cpu => tr!("Processeur à {v} · {d} min", v = pct_int(a.valeur), d = minutes),
+        Metrique::Vram => tr!("Mémoire vidéo pleine · {s} en RAM", s = human_bytes((a.valeur as f64 * (1u64 << 30) as f64) as u64)),
     };
     if a.differee { format!("{} · {}", tr!("Pendant le jeu"), base) } else { base }
 }
@@ -76,10 +76,10 @@ impl App {
         let mut v = Vec::new();
         let sures = self.safe_ghosts();
         if a.metrique == Metrique::Ram && !sures.is_empty() && a.chasseur >= 100 << 20 {
-            v.push((tr!("Nettoyer le Chasseur ({s})", s = human_bytes(a.chasseur)), Action::Clean(sures.iter().map(|g| g.key).collect())));
+            v.push((tr!("Nettoyer ({s})", s = human_bytes(a.chasseur)), Action::Clean(sures.iter().map(|g| g.key).collect())));
         }
         if let Some((nom, dir)) = a.causes.iter().find_map(|c| c.projet.clone()) {
-            v.push((tr!("Mettre le projet {x} en pause", x = nom), Action::SleepProject(dir)));
+            v.push((tr!("Mettre {x} en pause", x = nom), Action::SleepProject(dir)));
         }
         if let Some(c) = a.causes.iter().find(|c| c.fermable && !(a.metrique == Metrique::Vram && self.est_un_jeu(&c.cles))) {
             let nom = c.nom.clone();
@@ -126,7 +126,7 @@ impl App {
         let gauche = Rect::from_min_max(r.min + vec2(12.0, 0.0), pos2(child.min_rect().left().max(r.left() + 200.0) - 8.0, r.max.y));
         let mut l = texte_alerte(&a, self.minutes_alerte());
         if let Some(c) = &cause {
-            l = format!("{l} · {}", tr!("cause : {x} ({v})", x = c.nom, v = valeur_cause(a.metrique, c.valeur)));
+            l = format!("{l} · {}", format!("{} ({})", c.nom, valeur_cause(a.metrique, c.valeur)));
         }
         let g = ui.painter().layout(l, f(13.0), p.text, gauche.width());
         let h = g.size().y;
@@ -135,9 +135,12 @@ impl App {
         haut + 8.0 + 40.0
     }
 
-    fn entete(ui: &mut Ui, p: &socle::theme::Palette, t: &str) {
+    fn entete(ui: &mut Ui, p: &socle::theme::Palette, t: &str, aide: &str) {
         ui.add_space(14.0);
-        ui.label(RichText::new(t.to_uppercase()).size(11.5).color(p.muted).strong());
+        let r = ui.label(RichText::new(t.to_uppercase()).size(11.5).color(p.muted).strong());
+        if !aide.is_empty() {
+            r.on_hover_text(aide);
+        }
         ui.add_space(4.0);
     }
 
@@ -153,7 +156,7 @@ impl App {
                 }
                 ui.label(RichText::new(l).size(13.0));
                 if !c.fermable {
-                    ui.label(RichText::new(tr!("{x} est protégé : aucune fermeture proposée.", x = c.nom)).size(11.5).color(p.muted));
+                    ui.label(RichText::new(tr!("Protégé")).size(11.5).color(p.muted));
                 }
             }
             ui.add_space(6.0);
@@ -164,11 +167,11 @@ impl App {
                     }
                 }
                 if let Some(c) = a.causes.first()
-                    && ui.add(egui::Button::new(RichText::new(tr!("Ignorer {x}", x = c.nom)).size(12.5))).on_hover_text(tr!("Plus aucune alerte ni fuite pour cette appli (réglable plus bas)")).clicked()
+                    && ui.add(egui::Button::new(RichText::new(tr!("Ignorer {x}", x = c.nom)).size(12.5))).on_hover_text(tr!("Réglable plus bas")).clicked()
                 {
                     acts.push(Action::IgnoreApp(c.nom.clone()));
                 }
-                if ui.add(egui::Button::new(RichText::new(tr!("Fermer l’alerte")).size(12.5))).clicked() {
+                if ui.add(egui::Button::new(RichText::new(tr!("Fermer")).size(12.5))).clicked() {
                     acts.push(Action::DismissAlert(i));
                 }
             });
@@ -195,26 +198,26 @@ impl App {
                 });
             });
             let rate = fa.mo_par_h();
-            ui.label(RichText::new(tr!("environ {x} par heure · maintenant {s}", x = format!("{} {}", rate.round() as u64, if socle::i18n::current() == "fr" { "Mo" } else { "MB" }), s = human_bytes(fa.actuel))).size(12.0).color(p.muted));
+            ui.label(RichText::new(tr!("{x}/h · {s}", x = format!("{} {}", rate.round() as u64, if socle::i18n::current() == "fr" { "Mo" } else { "MB" }), s = human_bytes(fa.actuel))).size(12.0).color(p.muted));
             ui.add_space(4.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
             courbe(ui, r, &fa.courbe, p.live, p.code);
             ui.add_space(6.0);
             if vivants.is_empty() {
-                ui.label(RichText::new(tr!("Ce processus est terminé.")).size(12.0).color(p.muted));
+                ui.label(RichText::new(tr!("Terminé")).size(12.0).color(p.muted));
             } else if protege {
-                ui.label(RichText::new(tr!("{x} est protégé : aucune action proposée.", x = &*fa.name)).size(12.0).color(p.muted));
+                ui.label(RichText::new(tr!("Protégé")).size(12.0).color(p.muted));
             } else {
                 ui.horizontal_wrapped(|ui| {
                     let cles: Vec<crate::sampler::Key> = vivants.iter().map(|q| q.key).collect();
                     if fenetre {
-                        if ui.add(egui::Button::new(RichText::new(tr!("Fermer {x}", x = &*fa.name)).size(12.5).strong())).on_hover_text(tr!("La fermer puis la relancer rend la mémoire")).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(tr!("Fermer {x}", x = &*fa.name)).size(12.5).strong())).on_hover_text(tr!("La rouvrir rend la mémoire")).clicked() {
                             acts.push(Action::Close(cles.clone()));
                         }
                     } else if ui.add(egui::Button::new(RichText::new(tr!("Terminer {x}", x = &*fa.name)).size(12.5).strong())).clicked() {
                         acts.push(Action::Kill(cles.clone(), true));
                     }
-                    if ui.add(egui::Button::new(RichText::new(tr!("Mettre en veille")).size(12.5))).on_hover_text(tr!("Vide sa RAM sans la fermer : soulagement provisoire, la fuite continue")).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(tr!("Mettre en veille")).size(12.5))).on_hover_text(tr!("Vide sa RAM sans la fermer ; la fuite continue")).clicked() {
                         acts.push(Action::Trim(cles));
                     }
                     if ui.add(egui::Button::new(RichText::new(tr!("Ignorer {x}", x = &*fa.name)).size(12.5))).clicked() {
@@ -233,22 +236,20 @@ impl App {
         let visibles = self.alertes.visibles.clone();
         let histo: Vec<Alerte> = self.alertes.histo.iter().skip(visibles.len()).take(5).cloned().collect();
         let mut acts = Vec::new();
-        let mut sauver = false;
+        let (mut sauver, mut coche) = (false, false);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(24, 18)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(tr!("Surveillance")).size(22.0).strong());
                 let suivi = if self.s.fuites_on {
-                    tr!("{n} processus suivis depuis {d}|{n} processus suivis depuis {d}", n = self.suivi.suivis(), d = duree(self.suivi.observe_depuis(now)))
+                    tr!("{n} processus suivis · {d}|{n} processus suivis · {d}", n = self.suivi.suivis(), d = duree(self.suivi.observe_depuis(now)))
                 } else {
-                    tr!("Le suivi des fuites est désactivé.").to_string()
+                    tr!("Fuites non suivies").to_string()
                 };
-                ui.label(RichText::new(suivi).color(p.muted));
-                ui.label(RichText::new(tr!("Une fuite n’est signalée qu’après 2 h d’observation, et le suivi ne dure que tant que Lookout tourne.")).size(11.5).color(p.muted));
+                ui.label(RichText::new(suivi).color(p.muted)).on_hover_text(tr!("{c} ms toutes les 3 min", c = format!("{:.2}", self.suivi.cout_us as f32 / 1000.0)));
 
-                Self::entete(ui, &p, tr!("Alertes"));
+                Self::entete(ui, &p, tr!("Alertes"), tr!("Reportées après le jeu ou le plein écran. Rien n’est fermé tout seul."));
                 if visibles.is_empty() {
-                    ui.label(RichText::new(tr!("Aucune alerte en cours.")).color(p.add));
+                    ui.label(RichText::new(tr!("Aucune")).color(p.add));
                 }
                 for (i, a) in visibles.iter().enumerate() {
                     self.carte_alerte(ui, i, a, &mut acts);
@@ -258,59 +259,44 @@ impl App {
                     ui.label(RichText::new(format!("{} · {}", tr!("il y a {d}", d = duree(ago)), texte_alerte(a, self.minutes_alerte()))).size(12.0).color(p.muted));
                 }
 
-                Self::entete(ui, &p, tr!("Fuites mémoire"));
+                Self::entete(ui, &p, tr!("Fuites mémoire"), tr!("Signalées après 2 h, tant que Lookout tourne"));
                 if apps.is_empty() {
-                    ui.label(RichText::new(tr!("Aucune fuite détectée.")).color(p.add));
-                } else {
-                    ui.label(RichText::new(tr!("{n} appli(s) dont la RAM monte sans arrêt|{n} appli(s) dont la RAM monte sans arrêt", n = apps.len())).color(p.live));
-                    ui.add_space(6.0);
+                    ui.label(RichText::new(tr!("Aucune")).color(p.add));
                 }
                 for fa in &apps {
                     self.carte_fuite(ui, fa, &mut acts);
                 }
 
-                Self::entete(ui, &p, tr!("Réglages"));
+                Self::entete(ui, &p, tr!("Alerter si"), "");
                 ui.spacing_mut().slider_width = 200.0;
-                if ui.checkbox(&mut self.s.fuites_on, tr!("Suivre les fuites mémoire")).changed() {
+                if ui.checkbox(&mut self.s.fuites_on, tr!("Fuites mémoire")).changed() {
                     sauver = true;
                 }
-                for (m, label) in [(Metrique::Ram, tr!("Alerter quand la RAM dépasse")), (Metrique::Cpu, tr!("Alerter quand le processeur dépasse"))] {
-                    let (val, defaut) = match m {
-                        Metrique::Ram => (&mut self.s.alerte_ram, 90),
-                        _ => (&mut self.s.alerte_cpu, 95),
+                if ui.checkbox(&mut self.s.alerte_vram, tr!("Mémoire vidéo pleine")).changed() {
+                    sauver = true;
+                }
+                let pc = if socle::i18n::current() == "fr" { " %" } else { "%" };
+                egui::Grid::new("seuils").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
+                    let mut curseur = |ui: &mut Ui, val: &mut u32, bornes, suffixe: &str, actif: bool| {
+                        let r = ui.add_enabled(actif, egui::Slider::new(val, bornes).suffix(suffixe));
+                        sauver |= r.drag_stopped() || (r.changed() && !r.dragged());
+                        ui.end_row();
                     };
-                    ui.horizontal(|ui| {
+                    for (val, defaut, label) in [(&mut self.s.alerte_ram, 90, tr!("RAM au-dessus de")), (&mut self.s.alerte_cpu, 95, tr!("Processeur au-dessus de"))] {
                         let mut actif = *val > 0;
-                        if ui.checkbox(&mut actif, label).changed() {
+                        let change = ui.checkbox(&mut actif, label).changed();
+                        if change {
                             *val = if actif { defaut } else { 0 };
-                            sauver = true;
                         }
-                        ui.add_enabled_ui(actif, |ui| {
-                            let r = ui.add(egui::Slider::new(val, 50..=99).suffix(if socle::i18n::current() == "fr" { " %" } else { "%" }));
-                            if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                                sauver = true;
-                            }
-                        });
-                    });
-                }
-                if ui.checkbox(&mut self.s.alerte_vram, tr!("Alerter quand la mémoire vidéo déborde dans la RAM")).changed() {
-                    sauver = true;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(tr!("pendant au moins"));
-                    let r = ui.add(egui::Slider::new(&mut self.s.alerte_min, 1..=30).suffix(" min"));
-                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                        sauver = true;
+                        curseur(ui, val, 50..=99, pc, actif);
+                        coche |= change;
                     }
+                    ui.label(tr!("Pendant"));
+                    curseur(ui, &mut self.s.alerte_min, 1..=30, " min", true);
+                    ui.label(tr!("Rappel après"));
+                    curseur(ui, &mut self.s.alerte_delai, 5..=240, " min", true);
                 });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("ne pas ré-alerter avant"));
-                    let r = ui.add(egui::Slider::new(&mut self.s.alerte_delai, 5..=240).suffix(" min"));
-                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                        sauver = true;
-                    }
-                });
-                ui.label(RichText::new(tr!("Pas d’alerte pendant un jeu ni une appli en plein écran : elle est montrée ensuite. Rien n’est jamais fermé tout seul.")).size(11.5).color(p.muted));
+                sauver |= coche;
                 if !self.s.surv_ignore.is_empty() {
                     ui.add_space(8.0);
                     ui.label(RichText::new(tr!("Applis ignorées")).size(12.0).color(p.muted));
@@ -322,9 +308,6 @@ impl App {
                         }
                     });
                 }
-                // coût mesuré du suivi (affiché discrètement)
-                ui.add_space(12.0);
-                ui.label(RichText::new(tr!("Coût du suivi : {c} ms toutes les 3 min", c = format!("{:.2}", self.suivi.cout_us as f32 / 1000.0))).size(11.0).color(p.muted));
             });
         });
         if sauver {

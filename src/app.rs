@@ -830,6 +830,10 @@ impl App {
             }
         }
         if !self.palette.is_open() && self.hist.cpu.0.len() == 2 {
+            if std::env::var_os("VIGIE_REPLIER").is_some() {
+                self.snap = Some(snap.clone());
+                self.replier_tout(true);
+            }
             if std::env::var_os("VIGIE_GAME").is_some() {
                 self.confirm = Some(Confirm::Game);
             }
@@ -1155,6 +1159,35 @@ impl App {
         self.cursor = self.cursor.filter(|k| k.pid != PID_GROUPE || groupes.contains_key(k));
     }
 
+    /// Rien n'est déplié dans la liste affichée (arbre ou groupes).
+    pub fn tout_replie(&self) -> bool {
+        self.rows.iter().all(|r| !r.open)
+    }
+
+    /// Replie ou déplie toute la liste ; le curseur remonte sur la ligne qui le contient encore.
+    pub fn replier_tout(&mut self, replier: bool) {
+        let Some(snap) = self.snap.clone() else { return };
+        if self.s.par_appli {
+            self.groupes_ouverts = if replier { HashSet::new() } else { self.groupes.keys().copied().collect() };
+        } else {
+            self.collapsed = if replier { snap.procs.iter().filter_map(|p| p.parent).collect() } else { HashSet::new() };
+        }
+        self.rows_dirty = true;
+        self.rebuild_rows();
+        let visibles: HashSet<Key> = self.row_keys().into_iter().collect();
+        if let Some(c) = self.cursor.filter(|c| !visibles.contains(c)) {
+            let mut k = self.groupes.iter().find(|(_, v)| v.contains(&c)).map(|(g, _)| *g);
+            let mut p = self.proc(c).and_then(|p| p.parent);
+            while let (None, Some(q)) = (k, p) {
+                k = Some(q).filter(|q| visibles.contains(q));
+                p = self.proc(q).and_then(|p| p.parent);
+            }
+            self.cursor = k;
+            self.selected = k.into_iter().collect();
+        }
+        self.scroll_to_cursor = true;
+    }
+
     pub fn row_keys(&self) -> Vec<Key> {
         let Some(snap) = &self.snap else { return Vec::new() };
         self.rows.iter().map(|r| r.cle(&snap.procs)).collect()
@@ -1350,7 +1383,7 @@ impl App {
             }
             Action::Eco(keys, on) => match self.changer_eco(&keys, on) {
                 (0, _, Some(e)) => self.toast(e, true),
-                (0, _, None) => self.toast(tr!("Processus protégé : le mode efficacité n’y touche pas"), true),
+                (0, _, None) => self.toast(tr!("Processus protégé"), true),
                 (n, _, _) if on => self.toast(tr!("Mode efficacité : {n} processus|Mode efficacité : {n} processus", n = n), false),
                 (n, _, _) => self.toast(tr!("Mode efficacité retiré : {n} processus|Mode efficacité retiré : {n} processus", n = n), false),
             },
@@ -1362,7 +1395,7 @@ impl App {
                 self.s.save();
                 let keys: Vec<Key> = self.snap.as_ref().map(|s| s.procs.iter().filter(|p| p.name.eq_ignore_ascii_case(&nom)).map(|p| p.key).collect()).unwrap_or_default();
                 self.changer_eco(&keys, on);
-                self.toast(if on { tr!("« {x} » toujours en efficacité quand Lookout tourne", x = nom) } else { tr!("« {x} » : règle d’efficacité retirée", x = nom) }, false);
+                self.toast(if on { tr!("« {x} » : toujours en efficacité", x = nom) } else { tr!("« {x} » : règle d’efficacité retirée", x = nom) }, false);
             }
             Action::Whitelist(rule) => {
                 if !self.s.whitelist.contains(&rule) {
@@ -1417,7 +1450,7 @@ impl App {
             Action::Trim(keys) => {
                 let (n, freed, errs) = self.trim_keys(&keys);
                 if errs.is_empty() || n > 0 {
-                    self.toast(tr!("{n} processus mis en veille · {s} libérés (ils restent ouverts)|{n} processus mis en veille · {s} libérés (ils restent ouverts)", n = n, s = human_bytes(freed)), false);
+                    self.toast(tr!("{n} processus en veille · {s} libérés|{n} processus en veille · {s} libérés", n = n, s = human_bytes(freed)), false);
                 } else {
                     self.toast(errs[0].clone(), true);
                 }
@@ -1817,6 +1850,29 @@ mod tests {
         app.rebuild_rows();
         assert_eq!(app.row_keys(), vec![procs[2].key, procs[0].key]);
         assert!(app.selected.is_empty() && app.cursor.is_none());
+    }
+
+    /// « Tout replier » : il ne reste que les racines, le curseur suit, et tout revient.
+    #[test]
+    fn tout_replier() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Settings::default());
+        let p = |pid: u32, parent: Option<u32>| {
+            let mut x = crate::demo::proc_vide(pid, &format!("p{pid}.exe"));
+            x.parent = parent.map(|q| Key { pid: q, ctime: q as i64 });
+            x
+        };
+        let procs = vec![p(4, None), p(8, Some(4)), p(12, Some(8)), p(16, None)];
+        app.on_snapshot(Arc::new(Snapshot { procs: procs.clone(), totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));
+        app.rebuild_rows();
+        assert!(app.rows.len() == 4 && !app.tout_replie());
+        app.cursor = Some(procs[2].key);
+        app.selected = [procs[2].key].into_iter().collect();
+        app.replier_tout(true);
+        assert!(app.rows.len() == 2 && app.tout_replie());
+        assert_eq!(app.cursor, Some(procs[0].key), "le curseur remonte sur la racine");
+        app.replier_tout(false);
+        assert_eq!(app.rows.len(), 4);
     }
 
     /// Mode efficacité : jamais sur un protégé, un agent IA, un autre utilisateur ou l'appelant.

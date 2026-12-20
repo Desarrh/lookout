@@ -513,7 +513,7 @@ mod couper_tests {
         let mut child = std::process::Command::new("node").arg(&js).spawn().unwrap();
         let pid = child.id();
         let t0 = std::time::Instant::now();
-        while !sys::ports().get(&pid).map(|p| p.iter().any(|x| x.port == 48129)).unwrap_or(false) && t0.elapsed().as_secs() < 5 {
+        while !sys::ports().get(&pid).map(|p| p.iter().any(|x| x.port == 48129)).unwrap_or(false) && t0.elapsed().as_secs() < 30 {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let v = Vue::lire();

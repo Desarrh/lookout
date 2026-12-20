@@ -79,18 +79,18 @@ impl Origines {
 fn phrase(o: &Origine) -> String {
     let x = o.source_nom.clone().unwrap_or_default();
     match o.source {
-        Source::Service => tr!("Service Windows : {x}", x = x),
-        Source::TachePlanifiee if x.is_empty() => tr!("Lancé par une tâche planifiée").into(),
-        Source::TachePlanifiee => tr!("Lancé par la tâche planifiée {x}", x = x),
-        Source::Demarrage => tr!("Lancé au démarrage de Windows : {x}", x = x),
-        Source::Terminal => tr!("Lancé depuis un terminal : {x}", x = x),
-        Source::Editeur => tr!("Lancé depuis un éditeur : {x}", x = x),
-        Source::AgentIa => tr!("Lancé par un agent IA : {x}", x = x),
-        Source::Docker => tr!("Lancé par Docker").into(),
+        Source::Service => tr!("Service : {x}", x = x),
+        Source::TachePlanifiee if x.is_empty() => tr!("Tâche planifiée").into(),
+        Source::TachePlanifiee => tr!("Tâche planifiée : {x}", x = x),
+        Source::Demarrage => tr!("Démarrage de Windows : {x}", x = x),
+        Source::Terminal => tr!("Terminal : {x}", x = x),
+        Source::Editeur => tr!("Éditeur : {x}", x = x),
+        Source::AgentIa => tr!("Agent IA : {x}", x = x),
+        Source::Docker => tr!("Docker").into(),
         Source::Application => tr!("Lancé par {x}", x = x),
-        Source::Bureau => tr!("Lancé à la main (bureau ou menu Démarrer)").into(),
-        Source::ParentDisparu => tr!("Ce qui l’a lancé n’existe plus").into(),
-        Source::Windows => tr!("Fait partie de Windows").into(),
+        Source::Bureau => tr!("Lancé à la main").into(),
+        Source::ParentDisparu => tr!("Orphelin").into(),
+        Source::Windows => tr!("Windows").into(),
     }
 }
 
@@ -155,7 +155,7 @@ impl App {
             }
         }
         if let Some(d) = o.dossier_travail.as_ref().filter(|d| o.projet.as_ref().is_none_or(|pj| !pj.dossier.eq_ignore_ascii_case(d))) {
-            lignes.push((tr!("Dossier de travail"), d.clone()));
+            lignes.push((tr!("Dossier"), d.clone()));
         }
         if !lignes.is_empty() {
             egui::Grid::new("pourquoi").num_columns(2).spacing(vec2(12.0, 5.0)).show(ui, |ui| {
@@ -200,20 +200,14 @@ impl App {
             Frame::new().inner_margin(Margin::symmetric(24, 18)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(tr!("{n} serveur de dev en écoute|{n} serveurs de dev en écoute", n = n_dev)).size(22.0).strong());
-                        ui.label(RichText::new(tr!("{n} programme écoute sur un port TCP|{n} programmes écoutent sur un port TCP", n = n_tous)).color(p.muted));
-                    });
+                    ui.label(RichText::new(tr!("{n} serveur de dev|{n} serveurs de dev", n = n_dev)).size(22.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.checkbox(&mut self.s.ports_tous, tr!("Montrer tous les programmes")).changed() {
+                        if ui.checkbox(&mut self.s.ports_tous, tr!("Tous ({c})", c = n_tous)).on_hover_text(tr!("Tous les programmes qui écoutent sur un port TCP")).changed() {
                             self.s.save();
                         }
                     });
                 });
                 ui.add_space(12.0);
-                if lignes.is_empty() {
-                    ui.label(RichText::new(tr!("Aucun serveur de dev en cours.")).color(p.muted));
-                }
                 for l in &lignes {
                     let h = (50.0 * k).round();
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
@@ -240,7 +234,7 @@ impl App {
                         let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("bouton", l.pr.key, tip)).max_rect(r));
                         icons::button(&mut c, icon, 28.0, Look::tool(&p), tip).clicked()
                     };
-                    if !protege && bouton(ui, Icon::Close, tr!("Terminer avec tous ses descendants")) {
+                    if !protege && bouton(ui, Icon::Close, tr!("Terminer")) {
                         acts.push(Action::Kill(vec![l.pr.key], true));
                     }
                     if bouton(ui, Icon::Info, tr!("Voir le processus")) {
@@ -251,13 +245,13 @@ impl App {
                     }
                     // âge et signaux
                     let xr = rect.right() - 108.0;
-                    ui.painter().text(pos2(xr, y1), Align2::RIGHT_CENTER, tr!("depuis {d}", d = hunter::human_idle(l.pr.age_secs)), FontId::proportional(12.5), p.text);
+                    ui.painter().text(pos2(xr, y1), Align2::RIGHT_CENTER, hunter::human_idle(l.pr.age_secs), FontId::proportional(12.5), p.text);
                     let mut signaux: Vec<(&str, &str)> = Vec::new();
                     if l.ports.iter().any(|x| x.toutes) {
-                        signaux.push((tr!("écoute sur 0.0.0.0"), tr!("Les autres appareils du réseau peuvent s’y connecter si le pare-feu le permet. Pour le garder sur ce PC, lance-le sur 127.0.0.1.")));
+                        signaux.push(("0.0.0.0", tr!("Ouvert au réseau, si le pare-feu le permet. Pour ce PC seulement : 127.0.0.1")));
                     }
                     if l.o.as_ref().is_some_and(|o| o.orphelin) {
-                        signaux.push((tr!("orphelin"), tr!("Ce qui l’a lancé n’existe plus : sans doute un terminal fermé.")));
+                        signaux.push((tr!("orphelin"), tr!("Son parent n’existe plus : sans doute un terminal fermé")));
                     }
                     let mut xs = xr;
                     for (i, (s, tip)) in signaux.iter().enumerate() {
@@ -279,7 +273,7 @@ impl App {
                     }
                     let mut sous = vec![format!("{} ({})", l.pr.name, l.pr.key.pid)];
                     if let Some(pj) = &pj {
-                        sous.extend(pj.branche.as_ref().map(|b| tr!("branche {b}", b = b)));
+                        sous.extend(pj.branche.clone());
                         sous.push(pj.dossier.clone());
                     } else if let Some(d) = o.and_then(|o| o.dossier_travail.clone()) {
                         sous.push(d);
@@ -293,7 +287,7 @@ impl App {
                 }
                 if !coupes.is_empty() {
                     ui.add_space(16.0);
-                    ui.label(RichText::new(tr!("Coupés par Lookout").to_uppercase()).size(11.5).color(p.muted).strong());
+                    ui.label(RichText::new(tr!("Coupés").to_uppercase()).size(11.5).color(p.muted).strong());
                     ui.add_space(4.0);
                     for (t, nom, r) in coupes.iter().take(8) {
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (50.0 * k).round()), Sense::hover());
@@ -304,7 +298,7 @@ impl App {
                         ui.painter().text(pos2(rect.left() + 10.0, y1), Align2::LEFT_CENTER, r.ports.first().map(|x| format!(":{x}")).unwrap_or_default(), crate::chasse::fb(15.0), p.muted);
                         let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("relance", *t, &r.cmd)).max_rect(rect.shrink2(vec2(6.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
                         let b = c.add_enabled(!self.elevated && self.busy == 0, egui::Button::new(RichText::new(tr!("Relancer")).size(12.5).strong()));
-                        let b = if self.elevated { b.on_disabled_hover_text(tr!("Lookout tourne en administrateur : le serveur le serait aussi. Copie la commande, ou rouvre Lookout normalement.")) } else { b.on_hover_text(&r.cmd) };
+                        let b = if self.elevated { b.on_disabled_hover_text(tr!("Impossible en admin : le serveur le serait aussi")) } else { b.on_hover_text(format!("{}\n\n{}", r.cmd, tr!("Même commande, même dossier, nouveau terminal. Pas restitués : variables d’environnement, affichage et mémoire de l’ancien."))) };
                         if b.clicked() {
                             acts.push(Action::Relancer(nom.clone(), Box::new(r.clone())));
                         }
@@ -320,8 +314,6 @@ impl App {
                             ui.painter().galley(pos2(x, y - g.size().y / 2.0), g, c);
                         }
                     }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(tr!("Relancer rouvre la même commande dans le même dossier, dans un nouveau terminal. Pas restitués : les variables d’environnement de l’ancien terminal, son affichage, et ce que le serveur avait en mémoire.")).size(11.5).color(p.muted));
                 }
             });
         });

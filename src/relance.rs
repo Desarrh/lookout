@@ -114,7 +114,7 @@ mod tests {
         std::fs::write(d.join("mon serveur.js"), "require('http').createServer((q,r)=>r.end()).listen(48131,'127.0.0.1')").unwrap();
         let mut c = std::process::Command::new("node").arg("mon serveur.js").current_dir(&d).spawn().unwrap();
         let ecoute = |pid: u32| crate::sys::ports().get(&pid).is_some_and(|p| p.iter().any(|x| x.port == 48131));
-        let attendre = |pid: u32| (0..50).any(|_| ecoute(pid) || { std::thread::sleep(Duration::from_millis(100)); false });
+        let attendre = |pid: u32| (0..300).any(|_| ecoute(pid) || { std::thread::sleep(Duration::from_millis(100)); false });
         assert!(attendre(c.id()));
         let exe = crate::sys::process_path(c.id());
         let cmd = crate::sys::process_cmdline(c.id());

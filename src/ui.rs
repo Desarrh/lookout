@@ -16,13 +16,13 @@ fn ico(ui: &Ui, center: egui::Pos2, size: f32, icon: Icon, c: Color32) {
     icons::paint(ui.painter(), Rect::from_center_size(center, vec2(size, size)), icon, c);
 }
 
-/// Libellé précédé d'une icône (remplace les emoji dans les labels).
+/// Libellé précédé d'une icône (remplace les emoji dans les labels), à la ligne s'il est trop long.
 fn icon_label(ui: &mut Ui, icon: Icon, text: impl Into<String>, size: f32, color: Color32) -> egui::Response {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (r, _) = ui.allocate_exact_size(vec2(size + 2.0, size + 2.0), Sense::hover());
         icons::paint(ui.painter(), r, icon, color);
-        ui.label(RichText::new(text.into()).size(size).color(color))
+        ui.add(egui::Label::new(RichText::new(text.into()).size(size).color(color)).wrap())
     })
     .inner
 }
@@ -191,6 +191,8 @@ impl App {
         let p = self.pal;
         let (x0, x1) = (m.left() + 24.0, m.right() - 24.0);
         let ny = m.top() + 26.0;
+        // fenêtre étroite : onglets resserrés
+        let ecart = if m.width() < 1000.0 { 14.0 } else { 24.0 };
         let mut x = x0;
         for (v, t, k) in [(View::Procs, tr!("Processus"), "Ctrl+1"), (View::Hunter, tr!("Chasseur"), "Ctrl+2"), (View::Perf, tr!("Performances"), "Ctrl+3"), (View::Startup, tr!("Démarrage"), "Ctrl+4"), (View::Watch, tr!("Surveillance"), "Ctrl+5"), (View::Ports, "Ports", "Ctrl+6")] {
             let actif = self.s.view == v;
@@ -205,7 +207,7 @@ impl App {
             if ui.interact(hit, ui.id().with(("vue", k)), Sense::click()).on_hover_text(k).clicked() {
                 self.s.view = v;
             }
-            x += w.x + 24.0;
+            x += w.x + ecart;
         }
         // à droite : palette (loupe + Ctrl+K), menu, et le mode jeu quand sa colonne n'est pas affichée
         let ck = texte(ui, pos2(x1, ny), Align2::RIGHT_CENTER, "Ctrl+K", f(11.5), p.muted);
@@ -243,8 +245,9 @@ impl App {
             }
             xr -= 32.0;
         }
-        // fenêtre étroite : les trois vues de la liste restent dans la palette
-        if self.s.view == View::Procs && xr - 92.0 > x {
+        // fenêtre étroite : la recherche garde la place, les trois vues de la liste restent dans la palette
+        let large = xr - x > 220.0;
+        if self.s.view == View::Procs && large {
             let (groupe, tree) = (self.s.par_appli, self.s.tree);
             let mut choix = None;
             let look_c = |on: bool| if on { Some(p.accent) } else { None };
@@ -264,6 +267,8 @@ impl App {
                 self.rows_dirty = true;
             }
             xr -= 22.0;
+        }
+        if self.s.view == View::Procs {
             // recherche, entre les onglets et les boutons
             let largeur = (xr - x - 8.0).min(300.0);
             if largeur > 120.0 {
@@ -285,7 +290,7 @@ impl App {
         }
         let before = self.filter.clone();
         // Autocomplétion floue (socle) : historique + noms, descriptions et ports en cours
-        let r = socle::ui::autocomplete_field(ui, &p, id, &mut self.search_field, &self.search_ac, &mut self.filter, tr!("Rechercher — nom, PID, :port (Ctrl+F)"), largeur);
+        let r = socle::ui::autocomplete_field(ui, &p, id, &mut self.search_field, &self.search_ac, &mut self.filter, tr!("Nom, PID, :port"), largeur);
         if self.filter != before {
             self.rows_dirty = true;
         }
@@ -356,14 +361,14 @@ impl App {
                 }
             });
             let mut gpu = self.s.gpu;
-            if ui.checkbox(&mut gpu, tr!("Mesurer le GPU par processus")).on_hover_text(tr!("Compteurs « GPU Engine » de Windows. Désactiver économise un peu de CPU.")).changed() {
+            if ui.checkbox(&mut gpu, tr!("GPU par processus")).on_hover_text(tr!("Désactiver économise un peu de processeur")).changed() {
                 self.set_gpu(gpu);
             }
-            if ui.checkbox(&mut self.s.hide_system, tr!("Masquer les processus Windows et services")).changed() {
+            if ui.checkbox(&mut self.s.hide_system, tr!("Masquer Windows et services")).changed() {
                 self.rows_dirty = true;
             }
             ui.checkbox(&mut self.s.details, tr!("Volet de détails"));
-            ui.checkbox(&mut self.s.confirm_kill, tr!("Confirmer avant de terminer un processus"));
+            ui.checkbox(&mut self.s.confirm_kill, tr!("Confirmer avant de terminer"));
             ui.menu_button(tr!("Colonnes"), |ui| {
                 for c in Col::OPTIONAL {
                     let mut on = self.s.cols.contains(&c);
@@ -386,13 +391,13 @@ impl App {
             ui.separator();
             let mut tm = self.taskmgr;
             if ui
-                .checkbox(&mut tm, tr!("Remplacer le Gestionnaire des tâches (Ctrl+Maj+Échap)"))
-                .on_hover_text(tr!("Windows ouvrira Lookout à la place de taskmgr.exe. Décocher rend la main au Gestionnaire. Demande l’admin une fois."))
+                .checkbox(&mut tm, tr!("Remplacer le Gestionnaire des tâches"))
+                .on_hover_text(tr!("Ctrl+Maj+Échap ouvre Lookout. Demande l’admin."))
                 .changed()
             {
                 self.actions.push(Action::TaskmgrToggle);
             }
-            if !self.elevated && ui.button(tr!("Relancer en administrateur")).on_hover_text(tr!("Voir et gérer tous les processus, vider la mémoire en veille")).clicked() {
+            if !self.elevated && ui.button(tr!("Relancer en administrateur")).on_hover_text(tr!("Tous les processus, vider le cache")).clicked() {
                 self.actions.push(Action::Elevate);
                 ui.close();
             }
@@ -421,6 +426,8 @@ impl App {
                     ui.label(RichText::new(tr!("Mesure…")).color(p.muted));
                     return;
                 };
+                // fenêtre basse : le volet défile au lieu de déborder sur la barre d'état
+                egui::ScrollArea::vertical().id_salt("volet").auto_shrink([false, false]).show(ui, |ui| {
                 let t = &snap.totals;
                 section(ui, &p, tr!("Système"));
                 let mem_frac = t.mem_used as f32 / t.mem_total.max(1) as f32 * 100.0;
@@ -456,9 +463,9 @@ impl App {
                 let bg = if r.hovered() { p.hover_bg } else if self.s.view == View::Hunter { p.soft } else { Color32::TRANSPARENT };
                 ui.painter().rect_filled(rect, chasse::cr(7.0), bg);
                 let (big, small, c) = if self.ghosts.is_empty() {
-                    (tr!("Rien à chasser").to_string(), tr!("aucun fantôme détecté").to_string(), p.add)
+                    (tr!("Rien à chasser").to_string(), String::new(), p.add)
                 } else {
-                    (tr!("{s} récupérables", s = human_bytes(total)), format!("{} · {}", tr!("{n} fantôme(s)|{n} fantôme(s)", n = self.ghosts.len()), tr!("{n} sûr(s)|{n} sûr(s)", n = self.ghosts.iter().filter(|g| g.safe).count())), p.live)
+                    (tr!("{s} récupérables", s = human_bytes(total)), format!("{} · {}", tr!("{n} fantôme|{n} fantômes", n = self.ghosts.len()), tr!("{n} sûr|{n} sûrs", n = self.ghosts.iter().filter(|g| g.safe).count())), p.live)
                 };
                 ico(ui, pos2(rect.left() + 18.0, rect.top() + 16.0), 16.0, Icon::Ghost, c);
                 ui.painter().text(pos2(rect.left() + 32.0, rect.top() + 16.0), Align2::LEFT_CENTER, big, FontId::proportional(13.5), c);
@@ -482,30 +489,22 @@ impl App {
                         ui.painter().text(pos2(rect.left() + 10.0, rect.top() + 29.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.0), p.muted);
                         let br = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(28.0, 28.0));
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br));
-                        let (icon, tip) = if asleep { (Icon::Bolt, tr!("Réveiller le projet")) } else { (Icon::Sleep, tr!("Endormir le projet : suspend ses processus et libère leur RAM, sans rien fermer")) };
+                        let (icon, tip) = if asleep { (Icon::Bolt, tr!("Réveiller le projet")) } else { (Icon::Sleep, tr!("Endormir : libère sa RAM sans rien fermer")) };
                         if icons::button(&mut child, icon, 28.0, Look::tool(&p), tip).clicked() {
                             self.actions.push(if asleep { Action::WakeProject(pr.dir.clone()) } else { Action::SleepProject(pr.dir.clone()) });
                         }
                     }
                 }
                 ui.add_space(8.0);
-                section(ui, &p, "Session");
-                let txt = format!(
-                    "{} · {}\n{} · {}",
-                    tr!("{n} processus|{n} processus", n = snap.procs.len()),
-                    tr!("{n} threads", n = fmt_int(t.threads as u64)),
-                    tr!("{n} handles", n = fmt_int(t.handles as u64)),
-                    tr!("{n} cœurs logiques", n = snap.ncpu)
-                );
-                ui.label(RichText::new(txt).size(11.5).color(p.muted));
                 if self.elevated {
                     icon_label(ui, Icon::Shield, tr!("administrateur"), 11.5, p.add);
                 } else if icons::wide(ui, Icon::Shield, tr!("Relancer en admin"), "", 170.0, None, &p)
-                    .on_hover_text(tr!("Sans admin : mémoire en veille, services et processus protégés inaccessibles"))
+                    .on_hover_text(tr!("Tous les processus, vider le cache"))
                     .clicked()
                 {
                     self.actions.push(Action::Elevate);
                 }
+                });
             });
     }
 
@@ -516,32 +515,31 @@ impl App {
             ui.horizontal(|ui| {
                 if let Some(snap) = &self.snap {
                     let t = &snap.totals;
-                    let mut txt = format!(
-                        "{} · CPU {} · RAM {} / {} · {}",
-                        tr!("{n} processus|{n} processus", n = snap.procs.len()),
-                        pct(t.cpu),
-                        human_bytes(t.mem_used),
-                        human_bytes(t.mem_total),
-                        tr!("engagée {c} / {l}", c = human_bytes(t.commit), l = human_bytes(t.commit_limit))
+                    let mut txt = format!("{} · CPU {} · RAM {} / {}", tr!("{n} processus|{n} processus", n = snap.procs.len()), pct(t.cpu), human_bytes(t.mem_used), human_bytes(t.mem_total));
+                    let mut plus = format!(
+                        "{}\n{} · {}",
+                        tr!("engagée {c} / {l}", c = human_bytes(t.commit), l = human_bytes(t.commit_limit)),
+                        tr!("{n} threads", n = fmt_int(t.threads as u64)),
+                        tr!("{n} handles", n = fmt_int(t.handles as u64))
                     );
                     if let Some(sb) = t.standby {
-                        txt += &format!(" · {}", tr!("en veille {s}", s = human_bytes(sb)));
+                        plus += &format!("\n{}", tr!("en veille {s}", s = human_bytes(sb)));
                     }
                     if !self.selected.is_empty() {
                         let vises = self.targets();
                         let mem: u64 = vises.iter().filter_map(|k| self.proc(*k)).map(|p| p.mem).sum();
-                        txt += &format!(" · {}, {}", tr!("{n} sélectionné(s)|{n} sélectionné(s)", n = vises.len()), human_bytes(mem));
+                        txt += &format!(" · {}, {}", tr!("{n} sélectionné|{n} sélectionnés", n = vises.len()), human_bytes(mem));
                     }
-                    ui.label(RichText::new(txt).color(p.muted).size(12.0));
+                    ui.label(RichText::new(txt).color(p.muted).size(12.0)).on_hover_text(plus);
                 }
                 self.toasts.ui(ui, &p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(snap) = &self.snap {
-                        ui.label(RichText::new(tr!("mesure {m} ms · image {i} ms", m = format!("{:.1}", snap.cost_ms), i = format!("{:.0}", self.last_frame_ms))).color(p.muted).size(12.0))
-                            .on_hover_text(format!("{}\n{}", tr!("Coût d’une mesure (thread d’arrière-plan) et d’une image d’interface"), snap.parts));
+                        ui.label(RichText::new(format!("{:.0} ms", snap.cost_ms)).color(p.muted).size(12.0))
+                            .on_hover_text(format!("{}\n{}", tr!("mesure {m} ms · image {i} ms", m = format!("{:.1}", snap.cost_ms), i = format!("{:.0}", self.last_frame_ms)), snap.parts));
                     }
                     if self.freeze {
-                        icon_label(ui, Icon::Pause, tr!("ordre figé"), 12.0, p.live).on_hover_text(tr!("Tant que la souris est sur la liste, les lignes ne changent pas de place"));
+                        icon_label(ui, Icon::Pause, tr!("ordre figé"), 12.0, p.live).on_hover_text(tr!("Souris sur la liste : les lignes ne bougent plus"));
                     }
                 });
             });
@@ -593,12 +591,17 @@ impl App {
         let mut x = full.right() - 12.0;
         let k = self.k();
         let mut avail = full.width() - 260.0 * k;
-        for &c in self.s.cols.iter().rev() {
+        // place limitée : les colonnes les plus utiles d'abord, puis affichées dans leur ordre habituel
+        let mut gardees: Vec<Col> = Vec::new();
+        for c in [Col::Mem, Col::Cpu, Col::Gpu, Col::Disk, Col::Ports, Col::Status, Col::GpuMem, Col::Pid, Col::Threads] {
             let w = (c.width() * k).round();
-            if avail < w {
-                continue;
+            if self.s.cols.contains(&c) && avail >= w {
+                avail -= w;
+                gardees.push(c);
             }
-            avail -= w;
+        }
+        for &c in self.s.cols.iter().rev().filter(|c| gardees.contains(c)) {
+            let w = (c.width() * k).round();
             cols.push((c, x - w, x));
             x -= w;
         }
@@ -607,7 +610,17 @@ impl App {
         let header = Rect::from_min_size(full.min, vec2(full.width(), (40.0 * k).round()));
         ui.painter().line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(1.0, p.border));
         let hy = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0, header.top() + 14.0 * k), pos2(x1, header.bottom()));
-        self.sort_header(ui, hy(full.left() + 16.0, name_right), Col::Name, false);
+        let plis = self.s.tree || self.s.par_appli;
+        self.sort_header(ui, hy(full.left() + 16.0, name_right - if plis { 34.0 } else { 0.0 }), Col::Name, false);
+        if plis {
+            let replie = self.tout_replie();
+            let r = Rect::from_center_size(pos2(name_right - 16.0, hy(0.0, 0.0).center().y), vec2(24.0, 24.0));
+            let mut c = ui.new_child(egui::UiBuilder::new().id_salt("replier").max_rect(r));
+            let (icone, aide) = if replie { (Icon::ChevronDown, tr!("Tout déplier")) } else { (Icon::ChevronUp, tr!("Tout replier")) };
+            if icons::button(&mut c, icone, 24.0, Look::tool(&p), aide).clicked() {
+                self.replier_tout(!replie);
+            }
+        }
         // totaux dans l'en-tête, comme le Gestionnaire (« 23 % » au-dessus de « Processeur »)
         let t = &snap.totals;
         for &(c, x0, x1) in &cols {
@@ -629,7 +642,7 @@ impl App {
         let n = self.rows.len();
         if n == 0 {
             ui.add_space(30.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(tr!("Aucun processus ne correspond")).color(p.muted).size(15.0)));
+            ui.vertical_centered(|ui| ui.label(RichText::new(tr!("Aucun résultat")).color(p.muted).size(15.0)));
             return;
         }
         let lh = self.ligne();
@@ -876,7 +889,7 @@ impl App {
                 ui.close();
             }
         }
-        if ui.button(tr!("Fermer proprement")).on_hover_text(tr!("Demande aux fenêtres de se fermer (comme le bouton ×)")).clicked() {
+        if ui.button(tr!("Fermer proprement")).on_hover_text(tr!("Comme le bouton ×")).clicked() {
             acts.push(Action::Close(keys.to_vec()));
             ui.close();
         }
@@ -889,7 +902,7 @@ impl App {
             ui.close();
         }
         let susp = first.map(|p| p.suspended).unwrap_or(false);
-        if ui.button(tr!("Mettre en veille (libérer sa RAM sans fermer)")).on_hover_text(tr!("Vide sa plage de travail : la RAM redevient libre, le processus continue")).clicked() {
+        if ui.button(tr!("Mettre en veille")).on_hover_text(tr!("Libère sa RAM sans le fermer")).clicked() {
             acts.push(Action::Trim(keys.to_vec()));
             ui.close();
         }
@@ -941,7 +954,7 @@ impl App {
                 acts.push(Action::WebSearch(pr.name.to_string()));
                 ui.close();
             }
-            if ui.button(tr!("Ne jamais proposer au chasseur")).on_hover_text(tr!("Ajoute « {x} » à la liste blanche", x = pr.name)).clicked() {
+            if ui.button(tr!("Ignorer dans le Chasseur")).on_hover_text(tr!("Ajoute « {x} » à la liste blanche", x = pr.name)).clicked() {
                 acts.push(Action::Whitelist(pr.name.to_string()));
                 ui.close();
             }
@@ -954,17 +967,17 @@ impl App {
         let intouchables = crate::qol::self_and_ancestors(snap, self.self_pid);
         let vises: Vec<&Proc> = keys.iter().filter_map(|k| self.proc(*k)).filter(|p| self.eco_permis(p, &intouchables)).collect();
         let Some(premier) = vises.first() else {
-            ui.add_enabled(false, egui::Button::new(tr!("Mode efficacité"))).on_disabled_hover_text(tr!("Jamais sur un processus protégé, système ou un agent IA"));
+            ui.add_enabled(false, egui::Button::new(tr!("Mode efficacité"))).on_disabled_hover_text(tr!("Processus protégé ou agent IA"));
             return;
         };
         let mut on = vises.iter().all(|p| self.eco.contains(&p.key)) || (!crate::demo::enabled() && crate::sys::eco_actif(premier.key.pid));
-        if ui.checkbox(&mut on, tr!("Mode efficacité")).on_hover_text(tr!("Comme dans Windows 11 : moins de fréquence et une priorité faible, pour laisser le processeur aux autres")).clicked() {
+        if ui.checkbox(&mut on, tr!("Mode efficacité")).on_hover_text(tr!("Laisse le processeur aux autres")).clicked() {
             acts.push(Action::Eco(vises.iter().map(|p| p.key).collect(), on));
             ui.close();
         }
         if vises.iter().all(|p| p.name == premier.name) {
             let mut regle = self.s.eco_regles.iter().any(|r| r.eq_ignore_ascii_case(&premier.name));
-            if ui.checkbox(&mut regle, tr!("Toujours en efficacité pour {x}", x = premier.name)).on_hover_text(tr!("Règle gardée, appliquée à chaque lancement tant que Lookout tourne")).clicked() {
+            if ui.checkbox(&mut regle, tr!("Toujours en efficacité pour {x}", x = premier.name)).on_hover_text(tr!("Tant que Lookout tourne")).clicked() {
                 acts.push(Action::EcoRegle(premier.name.to_string(), regle));
                 ui.close();
             }
@@ -988,7 +1001,7 @@ impl App {
                 }
                 ui.vertical(|ui| {
                     ui.label(RichText::new(desc.as_deref().unwrap_or(&chef.name)).size(16.0).strong());
-                    ui.label(RichText::new(format!("{} · {}", chef.name, tr!("{n} processus|{n} processus", n = v.len()))).color(p.muted).size(12.0));
+                    ui.label(RichText::new(if desc.is_some() { format!("{} · {}", chef.name, tr!("{n} processus|{n} processus", n = v.len())) } else { tr!("{n} processus|{n} processus", n = v.len()) }).color(p.muted).size(12.0));
                 });
             });
             ui.add_space(8.0);
@@ -1043,7 +1056,7 @@ impl App {
                 }
                 ui.vertical(|ui| {
                     ui.label(RichText::new(desc.as_deref().unwrap_or(&pr.name)).size(16.0).strong());
-                    ui.label(RichText::new(format!("{} · PID {}", pr.name, pr.key.pid)).color(p.muted).size(12.0));
+                    ui.label(RichText::new(if desc.is_some() { format!("{} · PID {}", pr.name, pr.key.pid) } else { format!("PID {}", pr.key.pid) }).color(p.muted).size(12.0));
                 });
                 ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                     if ui.add(egui::Button::new(RichText::new("×").size(16.0)).frame(false)).on_hover_text(tr!("Fermer le volet")).clicked() {
@@ -1061,13 +1074,13 @@ impl App {
             ui.add_space(8.0);
             // actions rapides
             ui.horizontal_wrapped(|ui| {
-                if pr.window.is_some() && ui.button(tr!("Basculer")).on_hover_text(tr!("Mettre sa fenêtre au premier plan (Entrée)")).clicked() {
+                if pr.window.is_some() && ui.button(tr!("Basculer")).on_hover_text(tr!("Entrée")).clicked() {
                     acts.push(Action::Focus(pr.key));
                 }
                 if ui.add(egui::Button::new(RichText::new(tr!("Terminer")).color(Color32::WHITE)).fill(p.del)).on_hover_text(tr!("Suppr")).clicked() {
                     acts.push(Action::Kill(vec![pr.key], false));
                 }
-                if ui.button(tr!("Arbre")).on_hover_text(tr!("Terminer avec tous ses descendants (Maj+Suppr)")).clicked() {
+                if ui.button(tr!("Arbre")).on_hover_text(tr!("Terminer avec ses descendants (Maj+Suppr)")).clicked() {
                     acts.push(Action::Kill(vec![pr.key], true));
                 }
                 if ui.button(if pr.suspended { tr!("Reprendre") } else { tr!("Suspendre") }).clicked() {
@@ -1174,7 +1187,7 @@ impl App {
                     (
                         tr!("GPU"),
                         if self.s.gpu { pct(t.gpu) } else { tr!("désactivé").into() },
-                        tr!("mémoire dédiée utilisée {s}", s = human_bytes(t.gpu_mem)),
+                        if t.vram_total > 0 || !self.s.gpu { String::new() } else { human_bytes(t.gpu_mem) },
                         &self.hist.gpu,
                         100.0,
                         p.live,
@@ -1186,7 +1199,7 @@ impl App {
                 let go = |b: u64| (b as f64 / (1u64 << 30) as f64) as f32;
                 let mut cards = cards;
                 if self.s.gpu && t.vram_total > 0 {
-                    let sous = if t.vram_deborde() { tr!("pleine : {s} débordent dans la RAM", s = human_bytes(t.vram_part)) } else { tr!("partagée avec la RAM {s}", s = human_bytes(t.vram_part)) };
+                    let sous = if t.vram_deborde() { tr!("pleine · {s} en RAM", s = human_bytes(t.vram_part)) } else { tr!("{s} en RAM", s = human_bytes(t.vram_part)) };
                     cards.insert(3, (tr!("Mémoire vidéo"), format!("{} / {}", human_bytes(t.vram), human_bytes(t.vram_total)), sous, &self.hist.vram, go(t.vram_total), p.accent));
                 }
                 let mut it = cards.into_iter().peekable();
@@ -1228,7 +1241,7 @@ impl App {
                                                 let list = mo.list(m).to_vec();
                                                 let ago = mo.at.elapsed().as_secs();
                                                 resp.clone().on_hover_ui_at_pointer(|ui| {
-                                                    ui.label(RichText::new(tr!("il y a {s} s — clic pour épingler", s = ago)).size(11.5).color(p.muted));
+                                                    ui.label(RichText::new(tr!("il y a {s} s", s = ago)).size(11.5).color(p.muted));
                                                     for c in &list {
                                                         ui.label(format!("{}  {}", c.name, fmt_metric(m, c.value)));
                                                     }
@@ -1243,7 +1256,7 @@ impl App {
                                         }
                                     }
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(tr!("{s} s d’historique", s = crate::app::HIST as u64 * self.s.interval_ms / 1000)).size(10.5).color(p.muted));
+                                        ui.label(RichText::new(tr!("{s} s", s = crate::app::HIST as u64 * self.s.interval_ms / 1000)).size(10.5).color(p.muted));
                                         if video {
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 ui.label(RichText::new(tr!("partagée")).size(10.5).color(p.live));
@@ -1334,7 +1347,7 @@ impl App {
                     ui.set_max_width(420.0);
                     ui.label(&names);
                     ui.label(
-                        RichText::new(if tree { tr!("Le processus et tous ses descendants seront arrêtés. Les données non enregistrées seront perdues.") } else { tr!("Les données non enregistrées seront perdues.") })
+                        RichText::new(if tree { tr!("Avec ses descendants. Le travail non enregistré sera perdu.") } else { tr!("Le travail non enregistré sera perdu.") })
                             .color(p.muted)
                             .size(12.0),
                     );
@@ -1374,7 +1387,7 @@ impl App {
                         ui.label(RichText::new(tr!("et {n} autre(s)|et {n} autre(s)", n = ghosts.len() - 8)).color(p.muted));
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new(tr!("{n} processus, avec leurs descendants · {s}|{n} processus, avec leurs descendants · {s}", n = n, s = human_bytes(ram))).color(p.muted).size(12.0));
+                    ui.label(RichText::new(tr!("{n} processus · {s}|{n} processus · {s}", n = n, s = human_bytes(ram))).color(p.muted).size(12.0));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let ok = ui.add_enabled(!ghosts.is_empty(), egui::Button::new(RichText::new(tr!("Nettoyer   Entrée")).color(Color32::WHITE).strong()).fill(p.del));
@@ -1408,7 +1421,7 @@ impl App {
                     }
                     if self.s.game_purge && self.elevated {
                         rien = false;
-                        ui.label(tr!("Vider la mémoire en veille"));
+                        ui.label(tr!("Vider le cache"));
                     }
                     if self.s.game_power && plan.as_ref().is_some_and(|(_, max)| !max) {
                         rien = false;
@@ -1576,6 +1589,7 @@ impl App {
             Command::new("view:watch", tr!("Vue Surveillance")).group(tr!("Vue")).keys("Ctrl+5").icon(Icon::Eye),
             Command::new("view:ports", tr!("Vue Ports")).group(tr!("Vue")).keys("Ctrl+6").icon(Icon::Link),
             Command::new("groupe", if self.s.par_appli { tr!("Ne plus regrouper par programme") } else { tr!("Regrouper par programme") }).group(tr!("Vue")).icon(Icon::Grid),
+            Command::new("replier", if self.tout_replie() { tr!("Tout déplier") } else { tr!("Tout replier") }).group(tr!("Vue")).icon(Icon::Tree).enabled(self.s.tree || self.s.par_appli),
             Command::new("tree", tr!("Arbre / liste à plat")).group(tr!("Vue")).keys(self.touches("tree")).icon(Icon::Tree),
             Command::new("theme", tr!("Basculer clair / sombre")).group(tr!("Vue")).icon(if self.hab.sombre() { Icon::Sun } else { Icon::Moon }),
             Command::new("sample", tr!("Mesurer maintenant")).group(tr!("Système")).keys(self.touches("sample")).icon(Icon::Refresh),
@@ -1677,6 +1691,11 @@ impl App {
             "view:startup" => Action::SetView(View::Startup),
             "view:watch" => Action::SetView(View::Watch),
             "view:ports" => Action::SetView(View::Ports),
+            "replier" => {
+                self.replier_tout(!self.tout_replie());
+                self.s.view = View::Procs;
+                return;
+            }
             "groupe" => {
                 self.s.par_appli = !self.s.par_appli;
                 self.s.view = View::Procs;
@@ -1928,8 +1947,8 @@ impl App {
                 let running: u64 = list.iter().filter(|e| e.enabled).filter_map(|e| e.exe.as_ref().and_then(|x| ram.get(x))).map(|r| r.0).sum();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(tr!("{n} app(s) au démarrage sur {t}|{n} app(s) au démarrage sur {t}", n = on, t = list.len())).size(22.0).strong());
-                        ui.label(RichText::new(tr!("{s} en ce moment", s = human_bytes(running))).color(p.muted)).on_hover_text(tr!("Désactiver : ne plus se lancer avec Windows (rien n’est désinstallé). Sources : clés Run du registre (utilisateur, machine, 32 bits) et dossiers Démarrage, comme le Gestionnaire des tâches."));
+                        ui.label(RichText::new(tr!("{n} / {t} au démarrage|{n} / {t} au démarrage", n = on, t = list.len())).size(22.0).strong());
+                        ui.label(RichText::new(tr!("{s} en ce moment", s = human_bytes(running))).color(p.muted)).on_hover_text(tr!("Désactiver ne désinstalle rien"));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icons::button(ui, Icon::Refresh, 30.0, Look::tool(&p), tr!("Actualiser")).clicked() {
@@ -1950,7 +1969,7 @@ impl App {
                     let kx = if e.enabled { sw.right() - 10.0 } else { sw.left() + 10.0 };
                     ui.painter().circle_filled(pos2(kx, sw.center().y), 7.0, if e.enabled { p.on_accent } else { p.muted });
                     let locked = e.source.needs_admin() && !self.elevated;
-                    let sr = sr.on_hover_text(if locked { tr!("Entrée « tous les utilisateurs » : relance Lookout en admin pour la modifier") } else if e.enabled { tr!("Désactiver au démarrage") } else { tr!("Activer au démarrage") });
+                    let sr = sr.on_hover_text(if locked { tr!("Tous les utilisateurs : demande l’admin") } else if e.enabled { tr!("Désactiver au démarrage") } else { tr!("Activer au démarrage") });
                     if sr.clicked() {
                         if locked {
                             acts.push(Action::Elevate);
