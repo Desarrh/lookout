@@ -199,7 +199,8 @@ Les tests écrivent leurs données sous `C:\Dev\vigie\target\` avec `VIGIE_DATA_
 - **Remplacer le Gestionnaire des tâches** (option, **non testée en conditions réelles**, §6) :
   - l'instance élevée copie l'exe dans `%ProgramFiles%\Vigie\Vigie.exe` et inscrit ce chemin dans IFEO ; « off » efface la clé et la copie ;
   - l'instance non élevée vérifie ensuite la clé et la présence de la copie (cela détecte une écriture redirigée) ;
-  - au lancement, un thread compare l'exe à la copie. Si elles diffèrent, un toast le signale et la palette propose « Mettre à jour la copie du Gestionnaire » (UAC).
+  - passerelle (0.10.1) : la copie lit la valeur `LookoutExe` de la même clé (HKLM, admin pour l'écrire) et ouvre ce Lookout-là avec le jeton de l'Explorateur, donc **sans** droits admin, puis se ferme. Fichier absent, Explorateur absent ou élevé : elle s'affiche elle-même ;
+  - une copie posée avant la 0.10.1 n'a pas cette valeur : un message le signale, « Mettre à jour la copie du Gestionnaire » (UAC, une seule fois).
 - **Récupération** si Vigie ne démarre plus via Ctrl+Maj+Échap : `Vigie.exe --set-taskmgr off`, ou dans un terminal admin `reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f`.
 - Instance unique (socle, mutex + tube nommé) : une deuxième instance ramène la fenêtre. Ignorée en mode test et juste après une élévation.
 
@@ -294,7 +295,7 @@ Exe : ~10,6 Mo depuis la v0.2.0 (~5,9 Mo avant). La police emoji, retirée depui
 | `--couper-dev` coupe ce qui n'a pas été montré | Serveur apparu entre-temps tué | `--seulement <clés>` (`pid:ctime`) | En place, à brancher côté Ultimate |
 | Identification par nom d'exe (`PROTECTED`, `DEV_TOOLS`) | Faux positif ou usurpation de nom | Intouchables (fenêtre, ancêtres, IA) ; rien de pré-coché hors règles « sûr » ; liste blanche | Accepté (même utilisateur, aucun gain de droits) |
 | IFEO : Vigie absente ou plantée | Plus de Gestionnaire des tâches via Ctrl+Maj+Échap | Copie dans Program Files ; vérification après écriture ; contrôle de version au lancement ; procédure de récupération (§5) | Non testé en conditions réelles |
-| Copie IFEO périmée | Ancienne version derrière Ctrl+Maj+Échap | Contrôle au lancement + toast + commande de mise à jour | En place |
+| Copie IFEO périmée | Ancienne version derrière Ctrl+Maj+Échap | Passerelle vers le Lookout installé | Écrite, à essayer après le geste admin |
 | Interruption pendant une sieste ou un mode jeu (plantage, fermeture) | Processus restés suspendus, plan non restauré | Au lancement suivant : projets affichés « endormi » avec un bouton Réveiller ; mode jeu restauré depuis `mode-jeu.json` (bouton « Quitter ») ; `--apres-jeu` fonctionne aussi plus tard | En place |
 | Plan perso performant rétrogradé | Moins de performances en jeu | « Déjà au maximum » : GUID connus, puis état minimal du processeur à 100 %, puis nom ; plan restauré en sortie | En place (un plan perso dont l'état minimal du processeur est sous 100 % sera changé, puis restauré à la sortie) |
 

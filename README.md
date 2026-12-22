@@ -28,7 +28,7 @@ Un seul exe (~10,6 Mo), sans installation. Une seule fenêtre : relancer Lookout
 
 **Processus** — arbre parent/enfants ou liste à plat, tri par colonne, cellules colorées selon la charge.
 Colonnes : statut (App / Fond / Système / Suspendu / Fantôme), processeur, mémoire (privée, comme le Gestionnaire Windows),
-disque, GPU, mémoire GPU, ports, threads, PID. Un nœud replié affiche le total de son arbre.
+E/S (lectures et écritures), GPU, mémoire GPU, ports, threads, PID. Un nœud replié affiche le total de son arbre.
 Volet de détails : graphiques CPU/RAM du processus, chemin, ligne de commande, parent, ports (cliquer ouvre `http://localhost:port`).
 Menu clic droit : basculer vers la fenêtre, fermer proprement, terminer, terminer l'arborescence, suspendre, priorité,
 ouvrir l'emplacement (dans l'Explorateur s'il est installé dans `C:\Dev\explorateur`), copier, rechercher en ligne.
@@ -166,7 +166,7 @@ Le résumé texte est aussi écrit dans `%APPDATA%\Lookout\dernier-jeu.txt`.
 
 Langue (automatique selon les formats régionaux de Windows, français ou anglais ; aussi dans la palette Ctrl+K) · Rafraîchissement 0,5 / 1 / 2 / 5 s · GPU par processus on/off · masquer les processus Windows · colonnes ·
 confirmation avant de terminer · **Remplacer le Gestionnaire des tâches** (Ctrl+Maj+Échap ouvre Lookout ; clé
-`Image File Execution Options\taskmgr.exe` vers une copie dans `%ProgramFiles%\Lookout`, admin demandé ; décocher efface la clé et la copie. Si la copie devient plus ancienne que Lookout, un message propose de la mettre à jour. En cas de souci : `Lookout.exe --set-taskmgr off`) ·
+`Image File Execution Options\taskmgr.exe` vers une copie dans `%ProgramFiles%\Lookout`, admin demandé une fois : la copie ouvre ensuite toujours le Lookout installé, sans droits admin, même après une mise à jour ; décocher efface la clé et la copie. En cas de souci : `Lookout.exe --set-taskmgr off`) ·
 relancer en administrateur.
 
 Réglages et liste blanche : `%APPDATA%\Lookout\settings.json`. Plantages : `%APPDATA%\Lookout\crash.log`.
@@ -176,7 +176,7 @@ Réglages et liste blanche : `%APPDATA%\Lookout\settings.json`. Plantages : `%AP
 - **Une seule lecture noyau** (`NtQuerySystemInformation`) pour tous les processus : CPU, mémoire, E/S, threads, état suspendu —
   comme System Informer. Chemins et lignes de commande lus une fois par processus et mis en cache.
 - **Aucun polling inutile** : un thread mesure à l'intervalle choisi puis dort sur un canal ; l'interface ne redessine qu'à réception
-  d'une mesure ou d'une action. Fenêtre réduite, ou jeu / vidéo en plein écran → une mesure toutes les 10 s, sans compteurs GPU, disque ni réseau, et aucune image.
+  d'une mesure ou d'une action. Fenêtre réduite, ou jeu / vidéo en plein écran sur le même écran → une mesure toutes les 10 s, sans compteurs GPU, disque ni réseau, et aucune image. Sur un autre écran que le jeu : toutes les 2 s.
 - **Rendu CPU** (egui + softbuffer, pas de contexte GPU) : pas de ~150 Mo de pilote, et Lookout ne réveille jamais la carte graphique pendant un jeu.
 - GPU / disque / réseau via une seule requête PDH. Ports via IP Helper (~0,5 ms).
 
@@ -199,7 +199,7 @@ Lookout is a very light Windows task manager written in Rust, with a built-in **
 
 **Get it:** [⬇ Download Lookout.exe](https://github.com/Desarrh/lookout/releases/latest/download/Lookout.exe) and run it. One file, nothing to install. The interface follows your Windows regional format (English or French); you can change it in the ⋯ menu or the command palette (Ctrl+K).
 
-- **Processes:** tree or flat list with CPU, memory, disk, GPU, and open ports. End, suspend, or reprioritize from the right-click menu.
+- **Processes:** tree or flat list with CPU, memory, I/O, GPU, and open ports. End, suspend, or reprioritize from the right-click menu.
 - **RAM hunter:** forgotten dev servers, orphaned processes, build daemons, hidden background apps, idle Docker containers, and the WSL VM. Safe targets come pre-checked; nothing is ended until you confirm.
 - **Kill by port:** press Ctrl+K, type `:3000`, press Enter. No more `EADDRINUSE`.
 - **Project nap:** suspend every process of a project under `C:\Dev` and free its RAM without closing anything, then wake it instantly.
