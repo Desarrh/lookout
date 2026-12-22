@@ -53,35 +53,63 @@ fn section(ui: &mut Ui, p: &socle::theme::Palette, t: &str) {
 }
 
 /// Courbe d'historique remplie (aire sous la courbe en maillage, ligne par-dessus).
-fn graph(ui: &Ui, rect: Rect, h: &Hist, max: f32, color: Color32, fill: bool) {
-    let n = h.0.len();
-    if n < 2 {
-        return;
+/// Axe du temps des graphiques : la dernière mesure à droite, `duree` secondes sur toute la largeur.
+/// Des mesures espacées (fenêtre réduite, jeu) sont dessinées espacées.
+#[derive(Clone)]
+struct Axe {
+    /// secondes avant la dernière mesure, de la plus ancienne à la plus récente
+    recul: Vec<f32>,
+    duree: f32,
+}
+
+impl Axe {
+    fn de(app: &App) -> Axe {
+        let fin = app.hist.temps.back().copied();
+        Axe { recul: app.hist.temps.iter().map(|t| fin.map_or(0.0, |f| f.duration_since(*t).as_secs_f32())).collect(), duree: app.duree_graphique() }
     }
+    fn x(&self, rect: Rect, i: usize) -> f32 {
+        rect.right() - self.recul.get(i).copied().unwrap_or(0.0) / self.duree.max(1.0) * rect.width()
+    }
+    /// Mesure la plus proche de `x`.
+    fn indice(&self, rect: Rect, x: f32) -> Option<usize> {
+        let pas = rect.width() / crate::app::HIST as f32;
+        (0..self.recul.len()).map(|i| (i, (self.x(rect, i) - x).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|(i, d)| *i > 0 || *d <= pas * 2.0).map(|(i, _)| i)
+    }
+}
+
+/// Courbe de `h`, coupée là où rien n'a été mesuré.
+fn graph(ui: &Ui, rect: Rect, axe: &Axe, h: &Hist, max: f32, color: Color32, fill: bool) {
     let max = max.max(1e-6);
-    let step = rect.width() / (crate::app::HIST - 1) as f32;
-    let x0 = rect.right() - (n - 1) as f32 * step;
-    let pts: Vec<egui::Pos2> = h
-        .0
-        .iter()
-        .enumerate()
-        .map(|(i, v)| pos2(x0 + i as f32 * step, rect.bottom() - (v / max).clamp(0.0, 1.0) * rect.height()))
-        .collect();
-    if fill {
-        let mut mesh = egui::Mesh::default();
-        let fc = color.gamma_multiply(0.22);
-        for (i, pt) in pts.iter().enumerate() {
-            mesh.colored_vertex(*pt, fc);
-            mesh.colored_vertex(pos2(pt.x, rect.bottom()), fc);
-            if i > 0 {
-                let b = (i as u32) * 2;
-                mesh.add_triangle(b - 2, b - 1, b);
-                mesh.add_triangle(b - 1, b + 1, b);
+    let debut = axe.recul.len().saturating_sub(h.0.len());
+    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(h.0.len());
+    let mut mesh = egui::Mesh::default();
+    let fc = color.gamma_multiply(0.22);
+    let mut tracer = |pts: &mut Vec<egui::Pos2>| {
+        if pts.len() > 1 {
+            for (i, pt) in pts.iter().enumerate().filter(|_| fill) {
+                let b = mesh.vertices.len() as u32;
+                mesh.colored_vertex(*pt, fc);
+                mesh.colored_vertex(pos2(pt.x, rect.bottom()), fc);
+                if i > 0 {
+                    mesh.add_triangle(b - 2, b - 1, b);
+                    mesh.add_triangle(b - 1, b + 1, b);
+                }
             }
+            ui.painter().add(egui::Shape::line(std::mem::take(pts), Stroke::new(1.5, color)));
         }
+        pts.clear();
+    };
+    for (i, v) in h.0.iter().enumerate() {
+        if v.is_nan() {
+            tracer(&mut pts);
+        } else {
+            pts.push(pos2(axe.x(rect, debut + i), rect.bottom() - (v / max).clamp(0.0, 1.0) * rect.height()));
+        }
+    }
+    tracer(&mut pts);
+    if !mesh.is_empty() {
         ui.painter().add(egui::Shape::mesh(mesh));
     }
-    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.5, color)));
 }
 
 /// Intensité 0..1 pour colorer les cellules (comme le Gestionnaire des tâches).
@@ -414,14 +442,14 @@ impl App {
         let p = self.pal;
         // largeur gardée à la taille de texte 100 % ; × taille du texte à l'affichage
         let k = self.k();
-        egui::Panel::left("side")
+        let axe = Axe::de(self);
+        let volet = egui::Panel::left("side")
             .resizable(true)
             .default_size(self.s.side_w * k)
             .min_size(180.0 * k)
             .max_size(320.0 * k)
             .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 14)))
             .show(ui, |ui| {
-                self.s.side_w = (ui.available_width() + 20.0) / k;
                 let Some(snap) = self.snap.clone() else {
                     ui.label(RichText::new(tr!("Mesure…")).color(p.muted));
                     return;
@@ -451,7 +479,7 @@ impl App {
                     ui.painter().text(pos2(rect.right() - 10.0, rect.top() + 12.0), Align2::RIGHT_CENTER, &val, FontId::proportional(12.0), p.muted);
                     let g = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 24.0), pos2(rect.right() - 10.0, rect.bottom() - 5.0));
                     ui.painter().rect_filled(g, chasse::cr(3.0), p.code);
-                    graph(ui, g.shrink(1.0), h, max, color, true);
+                    graph(ui, g.shrink(1.0), &axe, h, max, color, true);
                     if r.on_hover_text(tr!("Voir les graphiques (Ctrl+Maj+G)")).clicked() {
                         self.s.view = View::Perf;
                     }
@@ -506,6 +534,10 @@ impl App {
                 }
                 });
             });
+        // retenue seulement quand on la change à la souris : la relire à chaque image la faisait dériver
+        if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.s.side_w = volet.response.rect.width() / k;
+        }
     }
 
     // ---------- Barre d'état ----------
@@ -1018,7 +1050,7 @@ impl App {
                 for (k, t) in [
                     (tr!("Processeur"), pct(v.iter().map(|x| x.cpu).sum())),
                     (tr!("Mémoire"), human_bytes(v.iter().map(|x| x.mem).sum())),
-                    (tr!("Disque"), human_rate(v.iter().map(|x| x.disk).sum())),
+                    (tr!("E/S"), human_rate(v.iter().map(|x| x.disk).sum())),
                     ("GPU", pct(v.iter().map(|x| x.gpu).sum())),
                 ] {
                     ui.label(RichText::new(k).color(p.muted).size(12.0));
@@ -1092,6 +1124,7 @@ impl App {
             });
             ui.add_space(10.0);
             let (hc, hm) = self.phist.get(&pr.key).cloned().unwrap_or_default();
+            let axe = Axe::de(self);
             let card = |ui: &mut Ui, title: &str, val: String, h: &Hist, max: f32, color: Color32| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(title).size(12.0).color(p.muted));
@@ -1099,7 +1132,7 @@ impl App {
                 });
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 ui.painter().rect_filled(r, chasse::cr(6.0), p.code);
-                graph(ui, r.shrink(2.0), h, max, color, true);
+                graph(ui, r.shrink(2.0), &axe, h, max, color, true);
                 ui.add_space(4.0);
             };
             card(ui, tr!("Processeur"), pct(pr.cpu), &hc, hc.max().max(5.0), p.accent);
@@ -1122,7 +1155,7 @@ impl App {
                 if pr.gpu_mem > 0 || pr.gpu > 0.0 {
                     kv(ui, tr!("GPU"), format!("{} · {} {}", pct(pr.gpu), human_bytes(pr.gpu_mem), if pr.gpu_part >= 64 << 20 { tr!("+ {s} en RAM", s = human_bytes(pr.gpu_part)) } else { String::new() }));
                 }
-                kv(ui, tr!("Disque"), human_rate(pr.disk));
+                kv(ui, tr!("E/S"), human_rate(pr.disk));
                 kv(ui, "Threads / handles", format!("{} / {}", pr.threads, fmt_int(pr.handles as u64)));
                 kv(ui, tr!("Priorité"), Prio::from_base(pr.base_prio).label().into());
                 kv(ui, "Session", pr.session.to_string());
@@ -1159,6 +1192,7 @@ impl App {
         let p = self.pal;
         let Some(snap) = self.snap.clone() else { return };
         let t = &snap.totals;
+        let axe = Axe::de(self);
         let mut acts = Vec::new();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
@@ -1224,16 +1258,16 @@ impl App {
                                         let y = r.top() + r.height() * i as f32 / 4.0;
                                         ui.painter().line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, p.border.gamma_multiply(0.5)));
                                     }
-                                    graph(ui, r.shrink(2.0), h, max, color, true);
+                                    graph(ui, r.shrink(2.0), &axe, h, max, color, true);
                                     if video {
-                                        graph(ui, r.shrink(2.0), &self.hist.vram_part, max, p.live, false);
+                                        graph(ui, r.shrink(2.0), &axe, &self.hist.vram_part, max, p.live, false);
                                     }
                                     // V4 : survol = les 5 coupables de cet instant ; clic = épingler
                                     if let Some(m) = metric {
                                         let pinned = self.bb_pin.filter(|(pm, _)| *pm == m).map(|(_, i)| i);
-                                        let hover_i = resp.hover_pos().and_then(|pos| bb_index(r.shrink(2.0), pos.x, self.blackbox.len()));
+                                        let hover_i = resp.hover_pos().and_then(|pos| axe.indice(r.shrink(2.0), pos.x));
                                         for i in [pinned, hover_i].into_iter().flatten() {
-                                            let x = bb_x(r.shrink(2.0), i, self.blackbox.len());
+                                            let x = axe.x(r.shrink(2.0), i);
                                             ui.painter().line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.0, p.text.gamma_multiply(0.5)));
                                         }
                                         if let Some(i) = hover_i {
@@ -1256,7 +1290,7 @@ impl App {
                                         }
                                     }
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(tr!("{s} s", s = crate::app::HIST as u64 * self.s.interval_ms / 1000)).size(10.5).color(p.muted));
+                                        ui.label(RichText::new(crate::surveillance::duree(axe.duree as u64)).size(10.5).color(p.muted));
                                         if video {
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 ui.label(RichText::new(tr!("partagée")).size(10.5).color(p.live));
@@ -2018,12 +2052,8 @@ impl App {
                     ui.painter().circle_filled(pos2(kx, sw.center().y), 7.0, if e.enabled { p.on_accent } else { p.muted });
                     let locked = e.source.needs_admin() && !self.elevated;
                     let sr = sr.on_hover_text(if locked { tr!("Tous les utilisateurs : demande l’admin") } else if e.enabled { tr!("Désactiver au démarrage") } else { tr!("Activer au démarrage") });
-                    if sr.clicked() {
-                        if locked {
-                            acts.push(Action::Elevate);
-                        } else {
-                            acts.push(Action::StartupToggle(i, !e.enabled));
-                        }
+                    if sr.clicked() && self.busy == 0 {
+                        acts.push(Action::StartupToggle(i, !e.enabled));
                     }
                     let mut x = rect.left() + 58.0;
                     if let Some(exe) = e.exe.as_ref().filter(|x| std::path::Path::new(x.as_str()).is_file()) {
@@ -2069,20 +2099,7 @@ fn port_query(q: &str) -> Option<u16> {
     (!d.is_empty() && d.chars().all(|c| c.is_ascii_digit())).then(|| d.parse().ok()).flatten()
 }
 
-/// Index de l'anneau de la boîte noire sous l'abscisse `x` (graphiques alignés à droite, comme `graph`).
-fn bb_index(rect: Rect, x: f32, len: usize) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-    let step = rect.width() / (crate::app::HIST - 1) as f32;
-    let from_right = ((rect.right() - x) / step).round().max(0.0) as usize;
-    (from_right < len).then(|| len - 1 - from_right)
-}
 
-fn bb_x(rect: Rect, i: usize, len: usize) -> f32 {
-    let step = rect.width() / (crate::app::HIST - 1) as f32;
-    rect.right() - (len - 1 - i) as f32 * step
-}
 
 fn fmt_metric(m: crate::qol::Metric, v: f64) -> String {
     use crate::qol::Metric;
@@ -2113,7 +2130,7 @@ mod tests {
     fn press(ctx: &egui::Context, app: &mut App, key: Key, m: Modifiers) {
         let mut raw = RawInput::default();
         raw.events.push(Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: m });
-        let _ = ctx.run_ui(raw, |ui| app.handle_keys(ui.ctx()));
+        ctx.run_ui(raw, |ui| app.handle_keys(ui.ctx())).textures_delta.clear();
     }
 
     #[test]
@@ -2150,7 +2167,7 @@ mod tests {
         let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
         let mut raw = RawInput::default();
         raw.events.push(Event::Key { key: Key::Quote, physical_key: Some(Key::Num4), pressed: true, repeat: false, modifiers: ctrl });
-        let _ = ctx.run_ui(raw, |ui| app.handle_keys(ui.ctx()));
+        ctx.run_ui(raw, |ui| app.handle_keys(ui.ctx())).textures_delta.clear();
         assert_eq!(app.s.view, View::Startup);
         press(&ctx, &mut app, Key::Num2, ctrl);
         assert_eq!(app.s.view, View::Hunter);

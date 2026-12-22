@@ -428,8 +428,10 @@ impl App {
         // --- le dernier jeu : son pic, la RAM disponible maintenant et après nettoyage ---
         let safe = self.safe_ghosts();
         let safe_ram: u64 = safe.iter().map(|g| g.ram).sum();
-        let dispo = self.snap.as_ref().map(|s| s.totals.mem_total.saturating_sub(s.totals.mem_used)).unwrap_or(0);
         let jeu = self.s.game_peaks.values().max_by_key(|g| g.seen).cloned();
+        // le jeu tourne déjà : ce qu'il occupe ne compte pas contre lui
+        let sien: u64 = jeu.iter().flat_map(|g| self.snap.iter().flat_map(|s| &s.procs).filter(|q| q.path.as_deref() == Some(&*g.path))).map(|q| q.mem).sum();
+        let dispo = self.snap.as_ref().map(|s| s.totals.mem_total.saturating_sub(s.totals.mem_used)).unwrap_or(0) + sien;
         let titre = jeu.as_ref().map(|g| g.name.clone()).unwrap_or_else(|| tr!("Aucun jeu suivi").to_string());
         let tr_ = socle::ui::trunc(ui, &titre, fb(20.0), p.text, w);
         let rt = Rect::from_min_size(pos2(x0, y - tr_.size().y / 2.0), tr_.size());

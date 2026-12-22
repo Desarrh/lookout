@@ -39,12 +39,20 @@ pub fn append(recs: &[Rec]) {
 pub fn load(days: u64) -> Vec<Rec> {
     let Some(p) = path() else { return Vec::new() };
     let Ok(s) = std::fs::read_to_string(&p) else { return Vec::new() };
-    let all: Vec<Rec> = s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let mut all: Vec<Rec> = s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let n = now();
+    // commandes gardées par une version qui reconnaissait moins de secrets : effacées du fichier
+    let mut secrets = false;
+    for r in &mut all {
+        if r.relance.as_ref().is_some_and(|x| crate::agent::contient_secret(&x.cmd)) {
+            r.relance = None;
+            secrets = true;
+        }
+    }
     let keep: Vec<&Rec> = all.iter().filter(|r| n.saturating_sub(r.t) < 90 * 86_400).collect();
-    if keep.len() < all.len() {
+    if keep.len() < all.len() || secrets {
         let txt: String = keep.iter().filter_map(|r| serde_json::to_string(r).ok()).map(|l| l + "\n").collect();
-        let _ = std::fs::write(&p, txt);
+        let _ = socle::paths::write_atomic(&p, txt.as_bytes());
     }
     all.into_iter().filter(|r| n.saturating_sub(r.t) < days * 86_400).collect()
 }

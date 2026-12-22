@@ -68,10 +68,10 @@ fn top5(procs: &[Proc], f: impl Fn(&Proc) -> f64) -> Vec<Culprit> {
     best.into_iter().map(|(v, i)| Culprit { name: procs[i].name.to_string(), key: procs[i].key, value: v }).collect()
 }
 
-pub fn moment(snap: &Snapshot) -> Moment {
+pub fn moment(snap: &Snapshot, at: Instant) -> Moment {
     let p = &snap.procs;
     Moment {
-        at: Instant::now(),
+        at,
         cpu: top5(p, |x| x.cpu as f64),
         mem: top5(p, |x| x.mem as f64),
         gpu: top5(p, |x| x.gpu as f64),
@@ -260,8 +260,10 @@ pub fn game_key(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase()
 }
 
-/// Met à jour les pics avec les jeux en cours. Renvoie vrai si un pic a changé (à enregistrer).
-pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc: impl Fn(&str) -> Option<String>) -> bool {
+/// Met à jour les pics avec les jeux en cours. Renvoie vrai si un pic a changé (à enregistrer), et le
+/// chemin des jeux en cours.
+pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc: impl Fn(&str) -> Option<String>) -> (bool, Vec<std::sync::Arc<str>>) {
+    let mut en_cours = Vec::new();
     // RAM de l'arbre de chaque jeu (un jeu lance parfois des sous-processus)
     let mut kids: HashMap<Key, Vec<&Proc>> = HashMap::new();
     for p in &snap.procs {
@@ -296,7 +298,13 @@ pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc:
                 stack.push(c.key);
             }
         }
-        let e = peaks.entry(game_key(path)).or_insert_with(|| GamePeak { name: desc(path).unwrap_or_else(|| p.name.trim_end_matches(".exe").to_string()), peak: 0, vram: 0, seen: now, path: String::new() });
+        en_cours.extend(p.path.clone());
+        let e = peaks.entry(game_key(path)).or_insert_with(|| GamePeak { name: p.name.trim_end_matches(".exe").to_string(), peak: 0, vram: 0, seen: now, path: String::new() });
+        // la description de l'exe arrive après coup (lue sur un autre fil)
+        if let Some(d) = desc(path).filter(|d| *d != e.name) {
+            e.name = d;
+            changed = true;
+        }
         if e.path != path {
             e.path = path.to_string();
             changed = true;
@@ -318,7 +326,7 @@ pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc:
             changed = true;
         }
     }
-    changed
+    (changed, en_cours)
 }
 
 /// Jeu connu pour `arg` : nom ou chemin d'un exe, ou **dossier d'installation** (le plus gros pic
@@ -364,6 +372,20 @@ mod tests {
         assert_eq!(find_game(&m, r"j:\steamlibrary\steamapps\common\cyberpunk 2077\").map(|(k, _)| k.as_str()), Some("cyberpunk2077.exe"));
         assert_eq!(find_game(&m, "Cyberpunk2077.exe").map(|(_, g)| g.peak), Some(9 << 30));
         assert!(find_game(&m, r"J:\SteamLibrary\steamapps\common\Cyberpunk").is_none());
+    }
+
+    /// Le nom lisible remplace celui de l'exe dès qu'il est connu.
+    #[test]
+    fn nom_du_jeu_appris_apres_coup() {
+        let mut p = crate::demo::proc_vide(8, "starfall.exe");
+        p.path = Some(std::sync::Arc::from(r"D:\Games\Starfall\starfall.exe"));
+        let s = Snapshot { procs: vec![p], totals: Default::default(), cost_ms: 0.0, ncpu: 1, parts: String::new(), fullscreen: false };
+        let mut m = HashMap::new();
+        assert_eq!(track_games(&s, &mut m, |_| None).1.len(), 1);
+        assert_eq!(m["starfall.exe"].name, "starfall");
+        assert!(track_games(&s, &mut m, |_| Some("Starfall Outpost".into())).0);
+        assert_eq!(m["starfall.exe"].name, "Starfall Outpost");
+        assert!(!track_games(&s, &mut m, |_| Some("Starfall Outpost".into())).0);
     }
 
     #[test]

@@ -57,6 +57,8 @@ pub enum Travail {
     Relancer(String, Box<crate::relance::Relance>),
     /// Ctrl+Maj+Échap ouvre Lookout, ou de nouveau le Gestionnaire de Windows (question admin)
     Gestionnaire(bool),
+    /// entrée de démarrage « tous les utilisateurs » : une question admin, pour elle seule
+    Demarrage(crate::startup::Entry, bool),
 }
 
 /// Résultat renvoyé à l'interface.
@@ -72,6 +74,8 @@ pub struct Fini {
     pub fin: bool,
     /// l'état du remplacement du Gestionnaire est à relire
     pub gestionnaire: bool,
+    /// la liste des applis au démarrage est à relire
+    pub demarrage: bool,
 }
 
 fn tuer(cibles: &[Cible], errs: &mut Vec<String>) -> (usize, u64) {
@@ -165,6 +169,15 @@ pub fn executer(t: Travail) -> Fini {
             let (message, erreur, _) = finir();
             Fini { message, erreur, fin: true, ..Default::default() }
         }
+        Travail::Demarrage(e, on) => {
+            let fait = sys::run_elevated(&crate::startup::commande(&e, on), true) && crate::startup::list().iter().any(|x| x.source == e.source && x.name == e.name && x.enabled == on);
+            let message = match (fait, on) {
+                (true, true) => tr!("« {x} » activé au démarrage", x = e.name),
+                (true, false) => tr!("« {x} » désactivé au démarrage", x = e.name),
+                _ => tr!("la modification n’a pas été appliquée").into(),
+            };
+            Fini { message, erreur: !fait, demarrage: true, ..Default::default() }
+        }
         Travail::Gestionnaire(on) => {
             let (message, erreur) = match sys::set_taskmgr(on) {
                 Ok(()) => (if on { tr!("Ctrl+Maj+Échap ouvre maintenant Lookout") } else { tr!("Gestionnaire des tâches Windows rétabli") }.to_string(), false),
@@ -222,6 +235,7 @@ fn jouer(plan: PlanJeu) -> Fini {
                 if etat.prev_power.is_none() {
                     etat.prev_power = Some(prev);
                 }
+                etat.plan_pose = sys::active_power_scheme();
                 parts.push(tr!("plan Performances élevées").into());
             }
             Ok(None) => {}
@@ -256,7 +270,7 @@ pub fn finir() -> (String, bool, usize) {
     let mut parts = vec![tr!("Mode jeu terminé").to_string()];
     let mut err = false;
     let mut etat = EtatJeu::load();
-    if let Some(prev) = etat.prev_power.take() {
+    if let Some(prev) = etat.a_restaurer(sys::active_power_scheme()) {
         match sys::set_power_scheme(&prev) {
             Ok(()) => parts.push(tr!("plan « {x} » restauré", x = sys::power_scheme_name(&prev))),
             Err(e) => {
@@ -281,9 +295,18 @@ pub struct EtatJeu {
     pub actif: bool,
     /// plan d'alimentation à restaurer en quittant le mode jeu
     pub prev_power: Option<String>,
+    /// plan posé par le mode jeu (absent avant 0.10.1)
+    pub plan_pose: Option<String>,
 }
 
 impl EtatJeu {
+    /// Plan à remettre en quittant le mode jeu, une seule fois ; aucun si l'utilisateur a changé de plan
+    /// entre-temps : le sien reste.
+    fn a_restaurer(&mut self, actif: Option<String>) -> Option<String> {
+        let pose = self.plan_pose.take();
+        self.prev_power.take().filter(|_| pose.is_none() || pose == actif)
+    }
+
     fn path() -> Option<std::path::PathBuf> {
         Settings::dir().map(|d| d.join("mode-jeu.json"))
     }
@@ -311,6 +334,18 @@ impl EtatJeu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le plan choisi par l'utilisateur pendant le mode jeu n'est pas écrasé. Aucun plan réel touché.
+    #[test]
+    fn plan_change_en_cours_de_jeu() {
+        let e = || EtatJeu { actif: true, prev_power: Some("avant".into()), plan_pose: Some("perf".into()) };
+        assert_eq!(e().a_restaurer(Some("perf".into())).as_deref(), Some("avant"));
+        assert_eq!(e().a_restaurer(Some("autre".into())), None);
+        assert_eq!(EtatJeu { plan_pose: None, ..e() }.a_restaurer(Some("autre".into())).as_deref(), Some("avant"), "état écrit par une version précédente");
+        let mut x = e();
+        x.a_restaurer(None);
+        assert!(x.prev_power.is_none() && x.plan_pose.is_none());
+    }
 
     /// Mode jeu sur un processus jetable : mise en veille, veille.json fusionné (pas écrasé),
     /// état écrit dans mode-jeu.json. Ni purge ni plan d'alimentation (réglages de l'utilisateur).

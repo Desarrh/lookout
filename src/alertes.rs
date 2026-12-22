@@ -77,9 +77,14 @@ pub struct Alerte {
     pub differee: bool,
 }
 
+/// Secondes sous le seuil avant de retirer une alerte.
+const RETOUR_AU_CALME: u64 = 10;
+
 #[derive(Default)]
 pub struct Alertes {
     depuis: [Option<u64>; 3],
+    /// la mesure est redescendue depuis cet instant
+    calme: [Option<u64>; 3],
     derniere: [Option<u64>; 3],
     pub visibles: Vec<Alerte>,
     differees: Vec<Alerte>,
@@ -101,6 +106,7 @@ impl Alertes {
                 continue;
             }
             if val >= seuil {
+                self.calme[i] = None;
                 let depuis = *self.depuis[i].get_or_insert(now);
                 let calme = self.derniere[i].is_none_or(|d| now >= d + r.delai_s);
                 let deja = self.visibles.iter().chain(&self.differees).any(|a| a.metrique == m);
@@ -125,6 +131,10 @@ impl Alertes {
             } else if val + 3.0 < seuil {
                 // hystérésis : un creux de quelques points ne remet pas le compteur à zéro
                 self.depuis[i] = None;
+                // redescendue pour de bon : l'alerte n'a plus d'objet (celle d'un jeu reste 10 min, elle
+                // raconte ce qui s'est passé)
+                let calme = now.saturating_sub(*self.calme[i].get_or_insert(now));
+                self.visibles.retain(|a| a.metrique != m || calme < if a.differee { 600 } else { RETOUR_AU_CALME });
             }
         }
         if !silence && !self.differees.is_empty() {
@@ -303,6 +313,20 @@ mod tests {
         serie(&mut al, 60, 70, 88.0, 0.0, false, &reg()); // 88 > 90 - 3 : hystérésis
         serie(&mut al, 70, 130, 95.0, 0.0, false, &reg());
         assert_eq!(al.visibles.len(), 1);
+    }
+
+    /// La mesure redescend : l'alerte s'en va, un simple creux ne suffit pas.
+    #[test]
+    fn retiree_quand_c_est_fini() {
+        let mut al = Alertes::default();
+        serie(&mut al, 0, 130, 95.0, 10.0, false, &reg());
+        assert_eq!(al.visibles.len(), 1);
+        serie(&mut al, 131, 136, 40.0, 10.0, false, &reg());
+        serie(&mut al, 137, 140, 95.0, 10.0, false, &reg());
+        assert_eq!(al.visibles.len(), 1, "un creux de 6 s ne compte pas");
+        serie(&mut al, 141, 152, 40.0, 10.0, false, &reg());
+        assert!(al.visibles.is_empty(), "40 % depuis 11 s");
+        assert_eq!(al.histo.len(), 1, "elle reste dans l'historique");
     }
 
     #[test]

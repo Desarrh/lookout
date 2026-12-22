@@ -323,7 +323,10 @@ impl ApplicationHandler<UserEvent> for Runner {
                             g.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
                         }
                     }
-                    if app.minimized || app.fullscreen {
+                    // jeu en plein écran : on ne dessine que si Lookout est visible sur un autre écran
+                    let ailleurs = app.fullscreen && !app.minimized && self.gfx.as_ref().and_then(|g| hwnd(&g.window)).is_some_and(sys::autre_ecran);
+                    app.set_ailleurs(ailleurs);
+                    if app.minimized || app.fullscreen && !ailleurs {
                         return;
                     }
                 }
@@ -366,6 +369,14 @@ impl ApplicationHandler<UserEvent> for Runner {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         self.save();
+    }
+}
+
+fn hwnd(w: &Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
     }
 }
 
@@ -786,7 +797,7 @@ fn main() {
         return;
     }
     // ancien nom « Vigie » : réglages et journal déplacés vers « Lookout » avant toute lecture
-    const CLI: &[&str] = &["--pause-projet", "--reveil-projet", "--etat-projets", "--set-taskmgr", "--avant-jeu", "--apres-jeu", "--etat-dev", "--memoire-jeu", "--memoire-jeu-dossier", "--couper-dev"];
+    const CLI: &[&str] = &["--pause-projet", "--reveil-projet", "--etat-projets", "--set-taskmgr", startup::OPTION, "--avant-jeu", "--apres-jeu", "--etat-dev", "--memoire-jeu", "--memoire-jeu-dossier", "--couper-dev"];
     let cli = args.iter().any(|a| CLI.contains(&a.as_str()));
     let nom = *app::NOM.get_or_init(|| app::resoudre_nom(cli));
     socle::crash::install(nom, env!("CARGO_PKG_VERSION"));
@@ -800,6 +811,9 @@ fn main() {
                 1
             }
         });
+    }
+    if args.iter().any(|a| a == startup::OPTION) {
+        std::process::exit(startup::executer(&args));
     }
     let json = args.iter().any(|a| a == "--json");
     // pour Launcher : mettre un projet en pause / le réveiller sans ouvrir la fenêtre
@@ -869,11 +883,21 @@ fn main() {
     }
     socle::update::cleanup_old();
     // Instance unique (socle : mutex + tube nommé) : une 2e instance ramène la fenêtre.
-    // Pas en test (règle n°0) ni juste après une élévation (l'ancienne instance se ferme).
+    // Pas en test (règle n°0).
     let mut instance = None;
     if socle::testmode::enabled() {
         socle::testmode::low_priority();
-    } else if !after_elevate {
+    } else {
+        // juste après une élévation, l'instance d'avant se ferme : lui laisser le temps, puis prendre sa place
+        let t0 = Instant::now();
+        while after_elevate && socle::instance::tourne(nom) && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // une fenêtre Lookout ouverte en admin ne peut pas recevoir le message d'une instance normale :
+        // la ramener devant plutôt qu'en ouvrir une seconde, qui écraserait ses réglages
+        if !sys::is_elevated() && !args.iter().any(|a| a.starts_with("--")) && sys::ramener_admin() {
+            return;
+        }
         match socle::instance::start(nom, &args) {
             socle::instance::Start::Forwarded => return,
             socle::instance::Start::Primary(i) => instance = Some(i),

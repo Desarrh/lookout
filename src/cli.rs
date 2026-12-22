@@ -52,6 +52,8 @@ struct Vue {
     intouchables: HashSet<Key>,
     /// ligne de commande d'un PID (réelle, ou fausse dans les tests)
     cmd: Box<dyn Fn(u32) -> Option<String>>,
+    /// « Toujours ignorer » du chasseur
+    blanche: Vec<String>,
 }
 
 impl Vue {
@@ -59,7 +61,7 @@ impl Vue {
         let mut buf = Vec::new();
         let raws = sys::query_processes(&mut buf);
         let fenetres = sys::windows().into_keys().collect();
-        Vue::assembler(raws, sys::ports(), fenetres, std::process::id(), Box::new(sys::process_cmdline))
+        Vue { blanche: crate::app::Settings::load().whitelist, ..Vue::assembler(raws, sys::ports(), fenetres, std::process::id(), Box::new(sys::process_cmdline)) }
     }
 
     /// Vue à partir de données fournies (réelles, ou fausses dans les tests).
@@ -75,7 +77,7 @@ impl Vue {
             }
         }
         let intouchables = crate::qol::ancestors(keys.get(&moi).copied(), |k| parent.get(&k).copied());
-        Vue { raws, keys, parent, kids, ports, fenetres, intouchables, cmd }
+        Vue { raws, keys, parent, kids, ports, fenetres, intouchables, cmd, blanche: Vec::new() }
     }
     fn raw(&self, k: Key) -> Option<&Raw> {
         self.raws.iter().find(|r| r.pid == k.pid && r.create_time == k.ctime)
@@ -188,8 +190,12 @@ fn serveurs(v: &Vue, session: u32) -> Vec<(Key, Vec<Key>)> {
         if v.interdit(&ks) {
             continue;
         }
-        let ia = [r.pid, root.pid].iter().any(|&pid| (v.cmd)(pid).map(|c| hunter::is_ai_cmd(&c)).unwrap_or(false));
-        if !ia {
+        // tout l'arbre : un agent IA peut être au milieu, et une règle « toujours ignorer » vaut aussi ici
+        let garder = ks.iter().any(|k| {
+            let cmd = (v.cmd)(k.pid);
+            cmd.as_deref().is_some_and(hunter::is_ai_cmd) || v.raw(*k).is_some_and(|r| v.blanche.iter().any(|x| hunter::matches_rule(x, &r.name, cmd.as_deref())))
+        });
+        if !garder {
             out.push((root, ks));
         }
     }
@@ -501,6 +507,17 @@ mod couper_tests {
         let racines: Vec<u32> = s.iter().map(|(k, _)| k.pid).collect();
         assert_eq!(racines, vec![11], "seul npm run dev (racine 11) doit être proposé");
         assert_eq!(s[0].1.len(), 2, "arbre = npm + vite");
+        let v = Vue { blanche: vec!["node.exe | npm-cli.js run dev".into()], ..v };
+        assert!(serveurs(&v, sys::current_session()).is_empty(), "« Toujours ignorer » vaut aussi ici");
+    }
+
+    /// Un agent IA au milieu de l'arbre protège tout l'arbre.
+    #[test]
+    fn agent_ia_au_milieu() {
+        let raws = vec![raw(11, 0, "node.exe"), raw(12, 11, "node.exe"), raw(13, 12, "node.exe")];
+        let ports: HashMap<u32, Vec<Port>> = [(13, port(5173))].into_iter().collect();
+        let cmd = |pid: u32| (pid == 12).then(|| r"node C:\npm\node_modules\@anthropic-ai\claude-code\cli.js".to_string());
+        assert!(serveurs(&Vue::assembler(raws, ports, HashSet::new(), 99, Box::new(cmd)), sys::current_session()).is_empty());
     }
 
     /// Vrai arrêt, limité à un node jetable (filtre `seulement`) : les vrais serveurs de

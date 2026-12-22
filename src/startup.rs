@@ -133,6 +133,32 @@ pub fn set_enabled(e: &Entry, on: bool) -> Result<(), String> {
     }
 }
 
+/// Option interne : la seule chose que fait l'instance admin demandée par l'interrupteur.
+pub const OPTION: &str = "--entree-demarrage";
+const SOURCES: [Source; 5] = [Source::UserRun, Source::MachineRun, Source::MachineRun32, Source::UserFolder, Source::CommonFolder];
+
+/// Arguments qui basculent `e`. Le nom est écrit en hexadécimal : aucun guillemet ne peut en sortir.
+pub fn commande(e: &Entry, on: bool) -> String {
+    let nom: String = e.name.bytes().map(|b| format!("{b:02x}")).collect();
+    let i = SOURCES.iter().position(|s| *s == e.source).unwrap_or(0);
+    format!("{OPTION} {} {i} {nom}", if on { "on" } else { "off" })
+}
+
+/// Entrée et état visés par ces arguments, parmi celles qui existent vraiment.
+fn lire_commande<'a>(args: &[String], liste: &'a [Entry]) -> Option<(&'a Entry, bool)> {
+    let i = args.iter().position(|a| a == OPTION)?;
+    let [on, source, nom] = args.get(i + 1..i + 4)? else { return None };
+    let source = *SOURCES.get(source.parse::<usize>().ok()?)?;
+    let octets: Option<Vec<u8>> = nom.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+    let nom = String::from_utf8(octets?).ok()?;
+    Some((liste.iter().find(|e| e.source == source && e.name == nom)?, on == "on"))
+}
+
+/// Exécute la commande ; renvoie le code de sortie.
+pub fn executer(args: &[String]) -> i32 {
+    lire_commande(args, &list()).map_or(2, |(e, on)| i32::from(set_enabled(e, on).is_err()))
+}
+
 /// Exe d'une ligne de commande : `"C:\a b\x.exe" --arg` ou `C:\x.exe arg`.
 pub fn exe_of(cmd: &str) -> Option<String> {
     let c = cmd.trim();
@@ -215,6 +241,22 @@ mod tests {
         assert_eq!(super::exe_of(r#""C:\Program Files\A B\x.exe" --y"#).as_deref(), Some(r"c:\program files\a b\x.exe"));
         assert_eq!(super::exe_of(r"C:\Riot Games\Riot Client\RiotClientServices.exe --launch").as_deref(), Some(r"c:\riot games\riot client\riotclientservices.exe"));
     }
+    /// L'instance admin retrouve exactement l'entrée cliquée. Rien n'est écrit.
+    #[test]
+    fn commande_d_une_entree() {
+        use super::*;
+        let e = |n: &str, source| Entry { name: n.into(), command: String::new(), exe: None, source, enabled: true };
+        let l = [e("Appli é \"x\"", Source::UserRun), e("Appli é \"x\"", Source::MachineRun32), e("Autre", Source::CommonFolder)];
+        for x in &l {
+            let c = commande(x, false);
+            assert!(!c.contains('"'), "{c}");
+            let args: Vec<String> = c.split(' ').map(String::from).collect();
+            assert_eq!(lire_commande(&args, &l).map(|(y, on)| (y.source, y.name.as_str(), on)), Some((x.source, x.name.as_str(), false)));
+        }
+        let absent: Vec<String> = commande(&e("Inconnue", Source::UserRun), true).split(' ').map(String::from).collect();
+        assert!(lire_commande(&absent, &l).is_none() && lire_commande(&absent[..2], &l).is_none());
+    }
+
     #[test]
     fn lists_something() {
         let l = super::list();

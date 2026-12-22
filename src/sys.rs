@@ -356,12 +356,24 @@ pub fn utilisateurs_de(fichiers: &[std::path::PathBuf]) -> Result<Vec<(u32, i64)
 }
 
 // ---------- Fenêtres ----------
-/// pid → titre de sa première fenêtre visible (non masquée par DWM).
+/// Une fenêtre sans titre, ou rattachée à une autre, compte si on peut vraiment s'en servir : ni bulle,
+/// ni calque, ni outil flottant, et assez grande.
+fn vraie_fenetre(style_ex: u32, largeur: i32, hauteur: i32) -> bool {
+    style_ex & (wm::WS_EX_TOOLWINDOW | wm::WS_EX_NOACTIVATE | wm::WS_EX_TRANSPARENT) == 0 && largeur >= 120 && hauteur >= 60
+}
+
+/// pid → titre de sa première fenêtre visible (non masquée par DWM) ; vide si aucune n'a de titre.
 pub fn windows() -> HashMap<u32, String> {
     unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
         let map = unsafe { &mut *(lp as *mut HashMap<u32, String>) };
         unsafe {
-            if wm::IsWindowVisible(h) == 0 || !wm::GetWindow(h, wm::GW_OWNER).is_null() {
+            if wm::IsWindowVisible(h) == 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            wm::GetWindowThreadProcessId(h, &mut pid);
+            // déjà un titre pour ce processus : rien de plus à apprendre
+            if map.get(&pid).is_some_and(|t| !t.is_empty()) {
                 return 1;
             }
             let mut cloaked = 0u32;
@@ -372,16 +384,16 @@ pub fn windows() -> HashMap<u32, String> {
                 return 1;
             }
             let len = wm::GetWindowTextLengthW(h);
-            if len == 0 {
-                return 1;
+            if len == 0 || !wm::GetWindow(h, wm::GW_OWNER).is_null() {
+                let mut r = windows_sys::Win32::Foundation::RECT::default();
+                wm::GetWindowRect(h, &mut r);
+                if !vraie_fenetre(wm::GetWindowLongW(h, wm::GWL_EXSTYLE) as u32, r.right - r.left, r.bottom - r.top) {
+                    return 1;
+                }
             }
-            let mut pid = 0u32;
-            wm::GetWindowThreadProcessId(h, &mut pid);
-            if let std::collections::hash_map::Entry::Vacant(e) = map.entry(pid) {
-                let mut buf = vec![0u16; len as usize + 1];
-                let n = wm::GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
-                e.insert(String::from_utf16_lossy(&buf[..n.max(0) as usize]));
-            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let n = wm::GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+            map.insert(pid, String::from_utf16_lossy(&buf[..n.max(0) as usize]));
         }
         1
     }
@@ -797,6 +809,52 @@ pub fn suspended_now() -> std::collections::HashSet<(u32, i64)> {
     query_processes(&mut Vec::new()).into_iter().filter(|r| r.suspended).map(|r| (r.pid, r.create_time)).collect()
 }
 
+/// Ramène devant la fenêtre d'un Lookout ouvert en admin, invisible pour `socle::instance` depuis une
+/// instance normale. Faux s'il n'y en a pas, ou si Windows refuse.
+pub fn ramener_admin() -> bool {
+    struct Cherche {
+        moi: u32,
+        trouve: HWND,
+    }
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+        let c = unsafe { &mut *(lp as *mut Cherche) };
+        let mut titre = [0u16; 16];
+        let n = unsafe { wm::GetWindowTextW(h, titre.as_mut_ptr(), 16) }.max(0) as usize;
+        if String::from_utf16_lossy(&titre[..n]) != "Lookout" || unsafe { wm::IsWindowVisible(h) } == 0 {
+            return 1;
+        }
+
+        let mut pid = 0u32;
+        unsafe { wm::GetWindowThreadProcessId(h, &mut pid) };
+        let nom = process_path(pid).map(|p| crate::qol::game_key(&p)).unwrap_or_default();
+        let admin = pid != c.moi && ["lookout.exe", "vigie.exe"].contains(&nom.as_str()) && open(pid, th::PROCESS_QUERY_LIMITED_INFORMATION).and_then(|p| jeton(p.0, windows_sys::Win32::Security::TOKEN_QUERY)).and_then(|t| jeton_eleve(&t)) != Some(false);
+        if admin {
+            c.trouve = h;
+            return 0;
+        }
+        1
+    }
+    let mut c = Cherche { moi: std::process::id(), trouve: std::ptr::null_mut() };
+    unsafe { wm::EnumWindows(Some(cb), &mut c as *mut Cherche as LPARAM) };
+    if c.trouve.is_null() {
+        return false;
+    }
+    unsafe {
+        if wm::IsIconic(c.trouve) != 0 {
+            // une instance normale ne peut pas envoyer d'ordre à une fenêtre admin : Windows le fait
+            wm::ShowWindowAsync(c.trouve, wm::SW_RESTORE);
+        }
+        wm::SetForegroundWindow(c.trouve) != 0
+    }
+}
+
+/// `fenetre` et l'app au premier plan (un jeu en plein écran) sont-elles sur deux écrans différents ?
+pub fn autre_ecran(fenetre: isize) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    let devant = unsafe { wm::GetForegroundWindow() };
+    !devant.is_null() && unsafe { MonitorFromWindow(devant, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(fenetre as HWND, MONITOR_DEFAULTTONEAREST) }
+}
+
 /// PID de la fenêtre au premier plan.
 pub fn foreground_pid() -> u32 {
     let mut pid = 0u32;
@@ -1201,11 +1259,23 @@ pub fn open_location(path: &str) {
 pub fn run_hidden(exe: &str, args: &[&str]) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     let o = std::process::Command::new(exe).args(args).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?;
-    if o.status.success() {
-        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+    if o.status.success() { Ok(texte_console(&o.stdout)) } else { Err(texte_console(&o.stderr).trim().to_string()) }
+}
+
+/// Sortie d'un outil Windows : UTF-8 (docker), UTF-16 (wsl), sinon la page de code de la console
+/// (schtasks, powercfg : accents compris).
+fn texte_console(b: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+    if b.len() >= 2 && b.len() % 2 == 0 && b.iter().skip(1).step_by(2).filter(|&&c| c == 0).count() * 4 > b.len() {
+        let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return String::from_utf16_lossy(&w).trim_start_matches('\u{FEFF}').to_string();
     }
+    if let Ok(s) = std::str::from_utf8(b) {
+        return s.to_string();
+    }
+    let mut w = vec![0u16; b.len()];
+    let n = unsafe { MultiByteToWideChar(CP_OEMCP, 0, b.as_ptr(), b.len() as i32, w.as_mut_ptr(), w.len() as i32) };
+    String::from_utf16_lossy(&w[..n.max(0) as usize])
 }
 
 /// Un jeu ou une app tourne en plein écran (D3D exclusif, ou mode « occupé » / présentation) :
@@ -1262,6 +1332,28 @@ mod tests {
         assert_eq!(v(s(moi.parent().unwrap()), copie), None, "un dossier");
         assert_eq!(v(None, copie), None);
         assert!(!super::passerelle(), "ce programme n'est pas la copie de Program Files");
+    }
+
+    /// Accents : UTF-8, UTF-16 et page de code de la console.
+    #[test]
+    fn sorties_des_outils_windows() {
+        use super::texte_console as t;
+        assert_eq!(t("tâche".as_bytes()), "tâche");
+        assert_eq!(t(&"arrêt\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()), "arrêt\r\n");
+        // « é » vaut 0x82 dans les pages 437 et 850, celles des consoles d'Europe de l'Ouest
+        if matches!(unsafe { windows_sys::Win32::Globalization::GetOEMCP() }, 437 | 850 | 858) {
+            assert_eq!(t(b"T\x82l\x82m\x82trie"), "Télémétrie");
+        }
+        assert_eq!(t(b""), "");
+    }
+
+    /// Une fenêtre sans titre compte, une bulle ou un calque non.
+    #[test]
+    fn fenetres_sans_titre() {
+        use super::{vraie_fenetre as v, wm};
+        assert!(v(0, 800, 600) && v(wm::WS_EX_APPWINDOW, 400, 300));
+        assert!(!v(wm::WS_EX_TOOLWINDOW, 800, 600) && !v(wm::WS_EX_LAYERED | wm::WS_EX_TRANSPARENT, 1920, 1080));
+        assert!(!v(0, 1, 1) && !v(0, 90, 24));
     }
 
     /// « Fermer proprement » : ni un PID réutilisé, ni un programme sans fenêtre visible.

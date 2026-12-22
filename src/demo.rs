@@ -260,6 +260,7 @@ fn snapshot(t: u64) -> Snapshot {
         net_tx: 9.0e4 * (1.3 + (t as f64 / 7.0).sin()) + 2.0e4 * noise(6, t) as f64,
         threads: 3412,
         handles: 128_904,
+        repete: false,
     };
     Snapshot { procs, totals, cost_ms: 1.2, ncpu: 16, parts: String::new(), fullscreen: false }
 }

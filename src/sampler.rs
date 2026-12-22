@@ -78,6 +78,8 @@ pub struct Totals {
     pub net_tx: f64,
     pub threads: u32,
     pub handles: u32,
+    /// GPU, disque et réseau pas mesurés cette fois (fenêtre réduite, jeu) : dernières valeurs répétées
+    pub repete: bool,
 }
 
 impl Totals {
@@ -102,6 +104,8 @@ pub struct Snapshot {
 
 /// Intervalle de mesure quand la fenêtre est réduite.
 pub const BACKGROUND_INTERVAL: Duration = Duration::from_secs(10);
+/// Intervalle le plus court quand Lookout est visible sur un autre écran que le jeu.
+pub const DISCRET_INTERVAL: Duration = Duration::from_secs(2);
 
 pub enum Cmd {
     Interval(Duration),
@@ -110,6 +114,8 @@ pub enum Cmd {
     Now,
     /// fenêtre réduite : ralentir
     Background(bool),
+    /// une app est en plein écran, mais Lookout reste visible sur un autre écran
+    Ailleurs(bool),
 }
 
 struct Prev {
@@ -148,6 +154,7 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
     let mut last_t = Instant::now();
     let mut last_sys = sys::system_times();
     let mut background_cmd = false;
+    let mut ailleurs = false;
     let mut tick: u64 = 0;
     let mut ports: HashMap<u32, Arc<[Port]>> = HashMap::new();
     let mut clients: std::collections::HashSet<u32> = Default::default();
@@ -159,7 +166,7 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
         let t0 = Instant::now();
         // jeu / vidéo en plein écran : même régime que la fenêtre réduite
         let fullscreen = sys::fullscreen_app();
-        let background = background_cmd || fullscreen;
+        let background = background_cmd || (fullscreen && !ailleurs);
         let raws = sys::query_processes(&mut buf);
         let t_procs = t0.elapsed();
         let now = Instant::now();
@@ -303,6 +310,7 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
             net_tx: pdhs.net_tx,
             threads,
             handles,
+            repete: background,
         };
         let cost_ms = t0.elapsed().as_secs_f32() * 1000.0;
         let ms = |d: Duration| d.as_secs_f32() * 1000.0;
@@ -316,7 +324,13 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
 
         // Attente jusqu'à la prochaine mesure — ou une commande.
         // réduite : une mesure toutes les 10 s au plus (CPU ≈ 0 au repos, règle 1)
-        let wait = if background { interval.max(BACKGROUND_INTERVAL) } else { interval };
+        let wait = if background {
+            interval.max(BACKGROUND_INTERVAL)
+        } else if fullscreen {
+            interval.max(DISCRET_INTERVAL)
+        } else {
+            interval
+        };
         let deadline = Instant::now() + wait.saturating_sub(t0.elapsed());
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -332,6 +346,13 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                     // laisse le temps au noyau de retirer le processus tué
                     std::thread::sleep(Duration::from_millis(120));
                     break;
+                }
+                Ok(Cmd::Ailleurs(b)) => {
+                    let avant = ailleurs;
+                    ailleurs = b;
+                    if b && !avant && background {
+                        break;
+                    }
                 }
                 Ok(Cmd::Background(b)) => {
                     let was = background_cmd;

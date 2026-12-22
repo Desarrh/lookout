@@ -146,20 +146,35 @@ fn entree_demarrage(exe: &str, liste: &[crate::startup::Entry]) -> Option<String
         .map(|e| e.name.clone())
 }
 
-/// Nom de la tâche planifiée qui lance `exe` (`schtasks /query /xml`, sans admin, ~0,2 s).
-fn tache_de(xml: &str, exe: &str) -> Option<String> {
-    let mut nom = None;
+/// Nom de la tâche planifiée qui lance `exe` avec ces arguments (`schtasks /query /xml`, sans admin,
+/// ~0,2 s). Mêmes arguments exigés : des dizaines de tâches lancent `rundll32.exe`. Deux tâches
+/// identiques, ou aucune : pas de nom plutôt qu'un mauvais.
+fn tache_de(xml: &str, exe: &str, args: &str) -> Option<String> {
+    let texte = |l: &str, balise: &str| {
+        let t = l.strip_prefix(&format!("<{balise}>"))?.strip_suffix(&format!("</{balise}>"))?;
+        Some(crate::startup::expand(&t.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'").replace("&amp;", "&")))
+    };
+    let net = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let (mut nom, mut trouvees) = (String::new(), Vec::<String>::new());
+    // (commande, arguments) de l'action en cours de lecture
+    let mut action: Option<(String, String)> = None;
     for l in xml.lines().map(str::trim) {
         if let Some(n) = l.strip_prefix("<!-- ").and_then(|l| l.strip_suffix(" -->")) {
-            nom = Some(n.trim_start_matches('\\').to_string());
-        } else if let Some(c) = l.strip_prefix("<Command>").and_then(|l| l.strip_suffix("</Command>")) {
-            let c = crate::startup::expand(&c.replace("&quot;", "\"").replace("&amp;", "&"));
-            if c.trim().trim_matches('"').eq_ignore_ascii_case(exe) {
-                return nom;
-            }
+            nom = n.trim_start_matches('\\').to_string();
+        } else if let Some(c) = texte(l, "Command") {
+            action = Some((c.trim().trim_matches('"').to_string(), String::new()));
+        } else if let (Some(a), Some(x)) = (action.as_mut(), texte(l, "Arguments")) {
+            a.1 = x;
+        } else if l == "</Exec>"
+            && let Some((c, a)) = action.take()
+            && c.eq_ignore_ascii_case(exe)
+            && net(&a) == net(args)
+            && !trouvees.contains(&nom)
+        {
+            trouvees.push(nom.clone());
         }
     }
-    None
+    (trouvees.len() == 1).then(|| trouvees.remove(0))
 }
 
 /// Tout ce qu'on peut dire d'un processus, d'après une lecture de tous les processus et des services.
@@ -173,7 +188,8 @@ pub fn calculer_dans(raws: &[Raw], services: &HashMap<u32, Vec<String>>, k: Key)
     let lancee = &chaine[i.min(chaine.len() - 1)];
     match source {
         Source::TachePlanifiee => {
-            source_nom = sys::process_path(lancee.pid).and_then(|exe| sys::run_hidden("schtasks.exe", &["/query", "/xml", "ONE"]).ok().and_then(|x| tache_de(&x, &exe)));
+            let cmd = sys::process_cmdline(lancee.pid).unwrap_or_default();
+            source_nom = sys::process_path(lancee.pid).and_then(|exe| sys::run_hidden("schtasks.exe", &["/query", "/xml", "ONE"]).ok().and_then(|x| tache_de(&x, &exe, crate::relance::arguments(&cmd))));
         }
         Source::Bureau | Source::ParentDisparu => {
             // lancée dans les 10 min qui suivent l'ouverture de session : sans doute le démarrage de Windows
@@ -412,10 +428,15 @@ mod tests {
 
     #[test]
     fn taches_et_demarrage() {
-        let x = "<!-- \\Dossier\\Une tâche -->\r\n\r\n<Exec>\r\n  <Command>C:\\a\\x.exe</Command>\r\n<!-- \\Autre -->\r\n <Command>\"C:\\b c\\y.exe\"</Command>";
-        assert_eq!(tache_de(x, r"c:\A\x.exe").as_deref(), Some(r"Dossier\Une tâche"));
-        assert_eq!(tache_de(x, r"C:\b c\y.exe").as_deref(), Some("Autre"));
-        assert_eq!(tache_de(x, r"C:\z.exe"), None);
+        let t = |nom: &str, cmd: &str, args: &str| format!("<!-- \\{nom} -->\r\n\r\n<Exec>\r\n  <Command>{cmd}</Command>\r\n{}</Exec>\r\n", if args.is_empty() { String::new() } else { format!("  <Arguments>{args}</Arguments>\r\n") });
+        let x = [t(r"Dossier\Une tâche", r"C:\a\x.exe", ""), t("Autre", "\"C:\\b c\\y.exe\"", ""), t("Un", r"C:\r.exe", "un.dll,A &amp; b"), t("Deux", r"C:\r.exe", "deux.dll"), t("Jumeau", r"C:\a\x.exe", "-j"), t("Jumeau 2", r"C:\a\x.exe", "-j")].concat();
+        assert_eq!(tache_de(&x, r"c:\A\x.exe", "").as_deref(), Some(r"Dossier\Une tâche"));
+        assert_eq!(tache_de(&x, r"C:\b c\y.exe", "").as_deref(), Some("Autre"));
+        assert_eq!(tache_de(&x, r"C:\z.exe", ""), None);
+        assert_eq!(tache_de(&x, r"C:\r.exe", "deux.dll").as_deref(), Some("Deux"), "pas la première tâche du même exe");
+        assert_eq!(tache_de(&x, r"C:\r.exe", "un.dll,A  & B").as_deref(), Some("Un"));
+        assert_eq!(tache_de(&x, r"C:\r.exe", "trois.dll"), None, "arguments inconnus : pas de nom");
+        assert_eq!(tache_de(&x, r"C:\a\x.exe", "-j"), None, "deux tâches identiques : on ne devine pas");
         let e = |n: &str, x: &str, on| crate::startup::Entry { name: n.into(), command: x.into(), exe: crate::startup::exe_of(x), source: crate::startup::Source::UserRun, enabled: on };
         let l = [e("Discord", r#""C:\Users\x\AppData\Local\Discord\Update.exe" --processStart Discord.exe"#, true), e("Coupé", r"C:\p\q\r\s.exe", false)];
         assert_eq!(entree_demarrage(r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe", &l).as_deref(), Some("Discord"));

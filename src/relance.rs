@@ -34,7 +34,7 @@ pub fn retenir_arbre<'a>(racine: &Proc, arbre: impl Iterator<Item = &'a Proc>) -
 }
 
 /// Ligne de commande sans l'exe (guillemets et espaces d'origine gardés).
-fn arguments(cmd: &str) -> &str {
+pub fn arguments(cmd: &str) -> &str {
     let c = cmd.trim_start();
     let exe = crate::hunter::split_args(c).first().map_or(0, |a| a.len());
     c[exe..].trim_start()

@@ -45,7 +45,7 @@ impl Col {
             Col::Status => tr!("Statut"),
             Col::Cpu => tr!("Processeur"),
             Col::Mem => tr!("Mémoire"),
-            Col::Disk => tr!("Disque"),
+            Col::Disk => tr!("E/S"),
             Col::Gpu => "GPU",
             Col::GpuMem => tr!("Mém. GPU"),
             Col::Ports => "Ports",
@@ -235,7 +235,8 @@ impl Settings {
     }
 }
 
-/// Historique circulaire (une valeur par mesure).
+/// Historique circulaire (une valeur par mesure, `NaN` = pas mesuré cette fois). Les dates sont dans
+/// `Hists::temps` : la dernière valeur de chaque historique va avec la dernière date.
 #[derive(Clone, Default)]
 pub struct Hist(pub VecDeque<f32>);
 
@@ -261,6 +262,7 @@ pub struct Hists {
     /// mémoire vidéo dédiée et partagée, en Go
     pub vram: Hist,
     pub vram_part: Hist,
+    pub temps: VecDeque<std::time::Instant>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -468,6 +470,10 @@ pub struct App {
     pub minimized: bool,
     /// une app est en plein écran (jeu, vidéo) : on traite les mesures sans dessiner
     pub fullscreen: bool,
+    /// app en plein écran sur un autre écran que Lookout, qui reste donc visible : on dessine
+    pub ailleurs: bool,
+    /// jeux en cours (chemins)
+    jeux: Vec<Arc<str>>,
     /// mode sans fenêtre (--avant-jeu) : un processus resté inactif pendant toute la fenêtre de mesure
     /// est considéré inactif depuis son lancement
     pub headless: bool,
@@ -648,6 +654,8 @@ impl App {
             images_dix: 0,
             minimized: false,
             fullscreen: false,
+            ailleurs: false,
+            jeux: Vec::new(),
             headless: false,
             waker,
             game_freed: 0,
@@ -716,6 +724,20 @@ impl App {
             self.minimized = b;
             let _ = self.cmd.send(Cmd::Background(b));
         }
+    }
+
+    /// Lookout est-il visible à côté d'une app en plein écran sur un autre écran ?
+    pub fn set_ailleurs(&mut self, b: bool) {
+        if b != self.ailleurs {
+            self.ailleurs = b;
+            let _ = self.cmd.send(Cmd::Ailleurs(b));
+        }
+    }
+
+    /// Durée couverte par la largeur d'un graphique (s) : plus que d'habitude si des mesures ont été espacées.
+    pub fn duree_graphique(&self) -> f32 {
+        let vu = self.hist.temps.front().zip(self.hist.temps.back()).map_or(0.0, |(a, b)| b.duration_since(*a).as_secs_f32());
+        vu.max(HIST as f32 * self.s.interval_ms as f32 / 1000.0)
     }
 
     pub fn set_interval(&mut self, ms: u64) {
@@ -789,11 +811,22 @@ impl App {
             snap
         };
         let t = &snap.totals;
+        let quand = {
+            let n = std::time::Instant::now();
+            // démo : 110 mesures d'un coup, comme si elles étaient espacées d'une seconde
+            if crate::demo::enabled() { self.hist.temps.back().map_or(n - Duration::from_secs(110), |d| *d + Duration::from_secs(1)).min(n) } else { n }
+        };
+        if self.hist.temps.len() >= HIST {
+            self.hist.temps.pop_front();
+        }
+        self.hist.temps.push_back(quand);
+        // pas mesuré : un trou dans la courbe, pas une ligne plate inventée
+        let mesure = |v: f32| if t.repete { f32::NAN } else { v };
         self.hist.cpu.push(t.cpu);
         self.hist.mem.push(t.mem_used as f32 / t.mem_total.max(1) as f32 * 100.0);
-        self.hist.gpu.push(t.gpu);
-        self.hist.disk.push((t.disk_read + t.disk_write) as f32);
-        self.hist.net.push((t.net_rx + t.net_tx) as f32);
+        self.hist.gpu.push(mesure(t.gpu));
+        self.hist.disk.push(mesure((t.disk_read + t.disk_write) as f32));
+        self.hist.net.push(mesure((t.net_rx + t.net_tx) as f32));
         self.hist.vram.push((t.vram as f64 / (1u64 << 30) as f64) as f32);
         self.hist.vram_part.push((t.vram_part as f64 / (1u64 << 30) as f64) as f32);
         self.by_key = snap.procs.iter().enumerate().map(|(i, p)| (p.key, i)).collect();
@@ -859,7 +892,7 @@ impl App {
             // l'anneau glisse : l'instant épinglé recule d'un cran
             self.bb_pin = self.bb_pin.and_then(|(m, i)| i.checked_sub(1).map(|i| (m, i)));
         }
-        crate::qol::push_moment(&mut self.blackbox, crate::qol::moment(&snap), HIST);
+        crate::qol::push_moment(&mut self.blackbox, crate::qol::moment(&snap, quand), HIST);
         let untouchable = crate::qol::self_and_ancestors(&snap, self.self_pid);
         self.projects = crate::qol::projects(&snap, self.session, &self.s.dev_root, &untouchable);
         if !self.headless {
@@ -868,10 +901,20 @@ impl App {
         }
         let icons = &self.icons;
         let desc = |path: &str| icons.get(path).and_then(|e| e.desc.clone()).filter(|d| !d.is_empty());
-        if crate::qol::track_games(&snap, &mut self.s.game_peaks, desc) && self.peaks_saved.elapsed() > Duration::from_secs(30) && !self.headless {
+        let (change, jeux) = crate::qol::track_games(&snap, &mut self.s.game_peaks, desc);
+        if change && self.peaks_saved.elapsed() > Duration::from_secs(30) && !self.headless {
             self.s.save();
             self.peaks_saved = std::time::Instant::now();
         }
+        // nom lisible d'un nouveau jeu : lu sur le fil des icônes, même si sa ligne n'est pas affichée
+        if !self.headless {
+            for j in &jeux {
+                if !self.jeux.contains(j) {
+                    self.icon(j);
+                }
+            }
+        }
+        self.jeux = jeux;
         // candidats d'autocomplétion : reconstruits seulement si les processus (ou les descriptions
         // connues, ou les ports) ont changé
         let mut fp: u64 = self.icons.len() as u64;
@@ -951,7 +994,8 @@ impl App {
         if self.s.fuites_on {
             self.suivi.observer(now, &snap.procs);
         }
-        if crate::demo::enabled() && self.suivi.fuites.is_empty() && self.alertes.histo.is_empty() {
+        let demo = crate::demo::enabled();
+        if demo && self.suivi.fuites.is_empty() && self.alertes.histo.is_empty() {
             crate::demo::surveillance(now, &snap.procs, &mut self.suivi, &mut self.alertes);
             // captures : VIGIE_MAJ=dispo (pastille) ou encours (bandeau d'avancement), version inventée
             if let Some(m) = std::env::var_os("VIGIE_MAJ") {
@@ -968,6 +1012,10 @@ impl App {
         let chasseur: u64 = self.ghosts.iter().filter(|g| g.safe).map(|g| g.ram).sum();
         let (ignore, projets) = (&self.s.surv_ignore, &self.projects);
         let deborde = t.vram_deborde();
+        // démo : son alerte inventée ne suit aucune mesure
+        if demo {
+            return;
+        }
         self.alertes.evaluer(now, ram, t.cpu, deborde, silence, &r, |m| {
             let causes = crate::alertes::causes(&snap.procs, m, ignore, intouchables, projets, 3);
             (!causes.is_empty()).then(|| Alerte { metrique: m, valeur: if m == Metrique::Vram { (t.vram_part as f64 / (1u64 << 30) as f64) as f32 } else { 0.0 }, t: 0, causes, chasseur: if m == Metrique::Ram { chasseur } else { 0 }, differee: false })
@@ -1489,7 +1537,9 @@ impl App {
                 self.sample_now();
             }
             Action::StartupToggle(i, on) => {
-                if let Some(e) = self.startup.as_ref().and_then(|v| v.get(i)).cloned() {
+                if let Some(e) = self.startup.as_ref().and_then(|v| v.get(i)).filter(|e| e.source.needs_admin() && !self.elevated).cloned() {
+                    self.spawn_job(crate::travail::Travail::Demarrage(e, on));
+                } else if let Some(e) = self.startup.as_ref().and_then(|v| v.get(i)).cloned() {
                     match crate::startup::set_enabled(&e, on) {
                         Ok(()) => {
                             self.toast(if on { tr!("« {x} » activé au démarrage", x = e.name) } else { tr!("« {x} » désactivé au démarrage", x = e.name) }, false);
@@ -1684,6 +1734,9 @@ impl App {
         }
         if f.fin {
             self.game_active = false;
+        }
+        if f.demarrage {
+            self.startup = Some(crate::startup::list());
         }
         if f.gestionnaire {
             self.taskmgr = sys::taskmgr_replaced();
@@ -2126,9 +2179,14 @@ mod tests {
         app.on_snapshot(Arc::new(Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));
         for q in ["n", "no", "nod", "node", ":51"] {
             app.filter = q.into();
-            let t0 = std::time::Instant::now();
-            app.rebuild_rows();
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            // le meilleur de cinq : un PC occupé ailleurs ne doit pas faire échouer le test
+            let ms = (0..5)
+                .map(|_| {
+                    let t0 = std::time::Instant::now();
+                    app.rebuild_rows();
+                    t0.elapsed().as_secs_f64() * 1000.0
+                })
+                .fold(f64::MAX, f64::min);
             eprintln!("recherche « {q} » : {ms:.2} ms, {} lignes", app.rows.len());
             assert!(ms < 5.0, "« {q} » : {ms:.2} ms");
         }

@@ -207,29 +207,68 @@ fn sous(d: &str, racine: &Path) -> bool {
     n(d).starts_with(&n(&racine.to_string_lossy()))
 }
 
-/// Ligne de commande sans ses secrets évidents : `--token x`, `--password=x`, `https://nom:x@…`.
+/// Nom d'option ou de variable qui annonce un secret : `--token`, `--auth`, `Pwd`, `MY_API_KEY`…
+fn nom_secret(nom: &str) -> bool {
+    let n = nom.trim_matches(['"', '\'']).to_ascii_lowercase();
+    ["token", "password", "passwd", "passphrase", "secret", "apikey", "api-key", "api_key", "credential"].iter().any(|s| n.contains(s))
+        || n.split(|c: char| !c.is_ascii_alphanumeric()).any(|m| ["auth", "authorization", "key", "pwd", "pass", "bearer", "jwt", "pat"].contains(&m)) && !n.contains("pass-through")
+}
+
+/// Un fichier de clé (`--key cert.pem`) n'est pas la clé.
+fn fichier_de_cle(v: &str) -> bool {
+    let v = v.trim_matches(['"', '\'']).to_ascii_lowercase();
+    [".pem", ".key", ".crt", ".cer", ".pfx", ".p12", ".pub", ".json"].iter().any(|x| v.ends_with(x))
+}
+
+/// Valeur reconnaissable à sa forme : clés d'OpenAI, GitHub, GitLab, Slack, AWS, Google, npm, jeton JWT.
+fn forme_de_secret(v: &str) -> bool {
+    let v = v.trim_matches(['"', '\'']);
+    ["sk-", "sk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "AKIA", "AIza", "npm_", "hf_", "eyJ"].iter().any(|p| v.len() > p.len() + 4 && v.starts_with(p))
+}
+
+/// `Server=x;Pwd=y;` et `Authorization: Bearer y` dans un seul argument.
+fn masquer_dedans(a: &str) -> Option<String> {
+    if let Some(i) = a.to_ascii_lowercase().find("bearer ") {
+        return Some(format!("{}***", &a[..i + 7]));
+    }
+    if a.contains(';') && a.contains('=') {
+        let l: Vec<String> = a.split(';').map(|m| m.split_once('=').filter(|(n, v)| !v.is_empty() && nom_secret(n)).map_or_else(|| m.to_string(), |(n, _)| format!("{n}=***"))).collect();
+        return Some(l.join(";")).filter(|s| s != a);
+    }
+    // en-tête `X-Api-Key: y`
+    a.split_once(": ").filter(|(n, _)| !n.contains(' ') && nom_secret(n)).map(|(n, _)| format!("{n}: ***"))
+}
+
+/// Ligne de commande sans ses secrets évidents : `--token x`, `--auth=x`, `https://nom:x@…`, `Pwd=x;`,
+/// `Bearer x`, `sk-…`, et le mot de passe collé des outils MySQL (`-px`).
 pub fn masquer(cmd: &str) -> String {
-    let secret = |a: &str| {
-        let a = a.trim_matches('"').to_ascii_lowercase();
-        ["token", "password", "passwd", "secret", "api-key", "api_key", "apikey"].iter().any(|s| a.contains(s))
-    };
+    let args = hunter::split_args(cmd);
+    let outil = args.first().map(|a| crate::qol::game_key(a.trim_matches('"'))).unwrap_or_default();
+    let outil = outil.trim_end_matches(".exe");
+    let mysql = ["mysql", "mysqldump", "mysqladmin", "mysqlsh", "mariadb", "mariadb-dump"].contains(&outil);
     let mut suivant = false;
     let mut out: Vec<String> = Vec::new();
-    for a in hunter::split_args(cmd) {
+    for a in args {
         // `protocole://nom:secret@hôte` → (« protocole://nom », « hôte »)
         let adresse = a.split_once("://").and_then(|(p, r)| {
             let (id, hote) = r.split_once('@')?;
             let (nom, _) = id.split_once(':').filter(|_| !id.contains('/'))?;
             Some((format!("{p}://{nom}"), hote))
         });
-        if std::mem::take(&mut suivant) && !a.starts_with('-') {
+        if std::mem::take(&mut suivant) && !a.starts_with('-') && !fichier_de_cle(a) {
             out.push("***".into());
-        } else if let Some((n, _)) = a.split_once('=').filter(|(n, _)| secret(n)) {
+        } else if let Some(m) = masquer_dedans(a) {
+            out.push(m);
+        } else if let Some((n, _)) = a.split_once('=').filter(|(n, v)| nom_secret(n) && !fichier_de_cle(v) || forme_de_secret(v)) {
             out.push(format!("{n}=***"));
         } else if let Some((avant, hote)) = adresse {
             out.push(format!("{avant}:***@{hote}"));
+        } else if mysql && a.starts_with("-p") && a.len() > 2 {
+            out.push("-p***".into());
+        } else if forme_de_secret(a) {
+            out.push("***".into());
         } else {
-            suivant = a.starts_with('-') && secret(a);
+            suivant = a.starts_with('-') && nom_secret(a) || a.eq_ignore_ascii_case("bearer");
             out.push(a.to_string());
         }
     }
@@ -264,6 +303,19 @@ mod tests {
         assert_eq!(masquer("x --api-key=abc -v"), "x --api-key=*** -v");
         assert_eq!(masquer("x postgres://moi:abc@hote/base"), "x postgres://moi:***@hote/base");
         assert_eq!(masquer("node serveur.js --port 3000"), "node serveur.js --port 3000");
+        // formes qui passaient en clair jusqu'à la 0.10.0
+        assert_eq!(masquer("x --auth BBB --key sk-CCC"), "x --auth *** --key ***");
+        assert_eq!(masquer(r#"x "Server=h;Uid=moi;Pwd=DDD;" -v"#), r#"x "Server=h;Uid=moi;Pwd=***;" -v"#);
+        assert_eq!(masquer(r#"curl -H "Authorization: Bearer EEE" http://h"#), r#"curl -H "Authorization: Bearer *** http://h"#);
+        assert_eq!(masquer("x Bearer EEE --pass FFF"), "x Bearer *** --pass ***");
+        assert_eq!(masquer(r"C:\bin\mysql.exe -umoi -pGGG base"), r"C:\bin\mysql.exe -umoi -p*** base");
+        assert_eq!(masquer("x ghp_0123456789 CLE=sk-0123456789"), "x *** CLE=***");
+        assert_eq!(masquer(r#"x -H "X-Api-Key: HHH""#), r#"x -H "X-Api-Key: ***"#);
+        // et ce qui n'en est pas un
+        for c in ["vite --https --key cert\\dev.pem --cert dev.crt", "node -p 1", "x --author moi --keep-alive 5 --keyboard fr", "git log --pretty=oneline"] {
+            assert_eq!(masquer(c), c);
+            assert!(!contient_secret(c), "{c}");
+        }
     }
 
     #[test]
