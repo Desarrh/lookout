@@ -164,6 +164,9 @@ pub fn proc_vide(pid: u32, nom: &str) -> Proc {
         idle_secs: 0.0,
         age_secs: 0.0,
         idle_min: false,
+        calme_secs: 0.0,
+        io_ops: 0,
+        clients: false,
     }
 }
 
@@ -227,6 +230,9 @@ fn snapshot(t: u64) -> Snapshot {
                 idle_secs: idle,
                 age_secs: (30_000 - pid) as f32,
                 idle_min: false,
+                calme_secs: idle,
+                io_ops: 0,
+                clients: false,
             }
         })
         .collect();

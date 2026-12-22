@@ -128,6 +128,9 @@ pub struct Settings {
     pub par_appli: bool,
     /// programmes (noms d'exe) toujours mis en mode efficacité tant que Lookout tourne
     pub eco_regles: Vec<String>,
+    /// champs d'une version plus récente : gardés et réécrits tels quels
+    #[serde(flatten)]
+    pub inconnus: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -169,6 +172,7 @@ impl Default for Settings {
             ports_tous: false,
             par_appli: false,
             eco_regles: Vec::new(),
+            inconnus: Default::default(),
         }
     }
 }
@@ -217,7 +221,7 @@ impl Settings {
         Self::dir().map(|d| d.join("settings.json"))
     }
     pub fn load() -> Settings {
-        let mut s: Settings = Self::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut s: Settings = Self::path().map(|p| crate::reglages::lire(&p)).unwrap_or_default();
         // valeur d'office des versions précédentes : suit maintenant le dossier des applis
         if crate::qol::meme_dossier(&s.dev_root, crate::qol::RACINE_HABITUELLE) {
             s.dev_root = crate::qol::racine_projets();
@@ -226,13 +230,7 @@ impl Settings {
     }
     pub fn save(&self) {
         if let Some(p) = Self::path() {
-            let _ = std::fs::create_dir_all(p.parent().unwrap());
-            if let Ok(b) = serde_json::to_vec_pretty(self) {
-                let tmp = p.with_extension("tmp");
-                if std::fs::write(&tmp, b).is_ok() {
-                    let _ = std::fs::rename(tmp, p);
-                }
-            }
+            let _ = socle::settings::save_to(&p, self);
         }
     }
 }
@@ -306,6 +304,10 @@ pub fn cle_groupe(nom: &str) -> Key {
 
 pub enum Confirm {
     Kill { keys: Vec<Key>, tree: bool, names: String },
+    /// figer plusieurs processus d'un coup
+    Suspend { keys: Vec<Key>, names: String },
+    /// fermer Lookout alors que des projets sont endormis : personne d'autre ne les réveillera
+    Quitter,
     /// nettoyage du chasseur : rien ne part sans ce « oui »
     Clean(Vec<Key>),
     /// mode jeu (il termine les fantômes sûrs) : même règle
@@ -317,7 +319,9 @@ pub enum Action {
     Kill(Vec<Key>, bool),
     KillNow(Vec<Key>, bool),
     Close(Vec<Key>),
+    /// refuse les processus protégés et demande au-delà d'un seul, puis `SuspendNow`
     Suspend(Vec<Key>, bool),
+    SuspendNow(Vec<Key>, bool),
     Priority(Vec<Key>, Prio),
     Focus(Key),
     OpenLocation(Key),
@@ -417,7 +421,10 @@ pub struct App {
     /// « Pourquoi ça tourne ? » : calculé à la demande
     pub origines: crate::vue_ports::Origines,
     pub ghosts: Vec<Ghost>,
+    /// cases cochées ou décochées à la main ; les autres suivent « sûr » (voir `coche`)
     pub checked: HashMap<Key, bool>,
+    /// l'utilisateur a répondu à `Confirm::Quitter` : la fenêtre se ferme après cette image
+    pub quitter: bool,
     pub toasts: socle::ui::Toasts,
     pub confirm: Option<Confirm>,
     pub palette: socle::ui::Palette,
@@ -445,8 +452,8 @@ pub struct App {
     pub game_active: bool,
     pub elevated: bool,
     pub taskmgr: bool,
-    /// la copie de Program Files (Ctrl+Maj+Échap) est d'une autre version
-    pub taskmgr_stale: Arc<std::sync::atomic::AtomicBool>,
+    /// Ctrl+Maj+Échap ouvre encore une vieille copie au lieu de ce Lookout (voir `sys::passerelle`)
+    pub taskmgr_stale: bool,
     taskmgr_stale_told: bool,
     pub icons: HashMap<Arc<str>, IconEntry>,
     icon_tx: Sender<Arc<str>>,
@@ -609,6 +616,7 @@ impl App {
             origines: Default::default(),
             ghosts: Vec::new(),
             checked: HashMap::new(),
+            quitter: false,
             toasts: Default::default(),
             confirm: None,
             palette: Default::default(),
@@ -627,14 +635,7 @@ impl App {
             game_active,
             elevated: sys::is_elevated(),
             taskmgr: sys::taskmgr_replaced(),
-            taskmgr_stale: {
-                let f = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let f2 = f.clone();
-                if !socle::testmode::enabled() {
-                    std::thread::Builder::new().name("ifeo".into()).spawn(move || f2.store(sys::taskmgr_copy_stale(), std::sync::atomic::Ordering::Relaxed)).ok();
-                }
-                f
-            },
+            taskmgr_stale: !test_seul() && !crate::demo::enabled() && sys::passerelle_a_poser(),
             taskmgr_stale_told: false,
             icons: HashMap::new(),
             icon_tx,
@@ -748,9 +749,9 @@ impl App {
             let tex = img.map(|im| self.ctx.load_texture(format!("ico:{path}"), im, egui::TextureOptions::LINEAR));
             self.icons.insert(path, IconEntry { tex, desc });
         }
-        if !self.taskmgr_stale_told && self.taskmgr_stale.load(std::sync::atomic::Ordering::Relaxed) {
+        if !self.taskmgr_stale_told && self.taskmgr_stale {
             self.taskmgr_stale_told = true;
-            self.toast(tr!("Ctrl+Maj+Échap ouvre une ancienne copie de Lookout : Ctrl+K → « Mettre à jour la copie du Gestionnaire »"), true);
+            self.toast(tr!("Copie du Gestionnaire ancienne : Ctrl+K"), true);
         }
         while let Ok(f) = self.job_rx.try_recv() {
             self.job_done(f);
@@ -775,9 +776,11 @@ impl App {
     fn on_snapshot(&mut self, snap: Arc<Snapshot>) {
         self.fullscreen = snap.fullscreen;
         let snap = if self.headless {
+            // deux mesures seulement : au mieux une estimation (≈). « Sûr » vient du relevé (`calme_secs`).
             let procs = snap.procs.iter().cloned().map(|mut p| {
                 if p.idle_secs >= 1.0 {
-                    p.idle_secs = p.age_secs;
+                    p.idle_secs = p.idle_secs.max(p.age_secs);
+                    p.idle_min = true;
                 }
                 p
             });
@@ -814,11 +817,9 @@ impl App {
         let containers = if docker_on { self.docker.lock().map(|d| d.containers.clone()).unwrap_or_default() } else { Vec::new() };
         let cx = hunter::Context { session: self.session, self_pid: self.self_pid, whitelist: &self.s.whitelist, docker: &containers };
         self.ghosts = hunter::hunt(&snap, &cx);
+        // un choix tient tant que le processus vit, même s'il sort un moment de la liste
         let alive: HashSet<Key> = self.ghosts.iter().map(|g| g.key).collect();
-        self.checked.retain(|k, _| alive.contains(k));
-        for g in &self.ghosts {
-            self.checked.entry(g.key).or_insert(g.safe);
-        }
+        self.checked.retain(|k, _| alive.contains(k) || self.by_key.contains_key(k));
         // Debug (captures) : VIGIE_SELECT=nom.exe sélectionne ce processus, VIGIE_PALETTE=texte ouvre la palette.
         if self.cursor.is_none() {
             if let Ok(n) = std::env::var("VIGIE_SELECT") {
@@ -1296,15 +1297,38 @@ impl App {
                 self.sample_now();
             }
             Action::Close(keys) => {
-                let n = keys.iter().filter(|k| sys::close_gracefully(k.pid)).count();
-                if n == 0 {
-                    self.toast(tr!("Aucune fenêtre à fermer (utilise « Terminer »)"), true);
-                } else {
-                    self.toast(tr!("Fermeture demandée à {n} processus|Fermeture demandée à {n} processus", n = n), false);
+                let (mut n, mut err) = (0, None);
+                for k in &keys {
+                    match sys::close_gracefully(k.pid, k.ctime) {
+                        Ok(oui) => n += oui as usize,
+                        Err(e) => err = Some(e),
+                    }
+                }
+                match err {
+                    Some(e) if n == 0 => self.toast(e, true),
+                    None if n == 0 => self.toast(tr!("Aucune fenêtre à fermer (utilise « Terminer »)"), true),
+                    _ => self.toast(tr!("Fermeture demandée à {n} processus|Fermeture demandée à {n} processus", n = n), false),
                 }
                 self.sample_now();
             }
-            Action::Suspend(keys, on) => {
+            // reprendre est toujours permis
+            Action::Suspend(keys, false) => self.apply(Action::SuspendNow(keys, false)),
+            Action::Suspend(keys, true) => {
+                let permis = self.suspendables(&keys);
+                match (permis.len(), keys.len()) {
+                    (0, 0) => {}
+                    (0, _) => {
+                        let nom = keys.iter().find_map(|k| self.proc(*k)).map(|p| p.name.to_string()).unwrap_or_default();
+                        self.toast(tr!("{x} est protégé", x = nom), true);
+                    }
+                    (1, _) => self.apply(Action::SuspendNow(permis, true)),
+                    _ => {
+                        let names = self.names(&permis);
+                        self.confirm = Some(Confirm::Suspend { keys: permis, names });
+                    }
+                }
+            }
+            Action::SuspendNow(keys, on) => {
                 let mut err = None;
                 // déjà dans l'état demandé : on saute (les suspensions s'empileraient)
                 let now = sys::suspended_now();
@@ -1428,23 +1452,9 @@ impl App {
                     self.toast(tr!("Élévation annulée"), true);
                 }
             }
-            Action::TaskmgrToggle => {
-                let on = !self.taskmgr;
-                match sys::set_taskmgr(on) {
-                    Ok(()) => {
-                        self.taskmgr = on;
-                        self.toast(if on { tr!("Ctrl+Maj+Échap ouvre maintenant Lookout") } else { tr!("Gestionnaire des tâches Windows rétabli") }, false);
-                    }
-                    Err(e) => self.toast(e, true),
-                }
-            }
-            Action::TaskmgrUpdate => match sys::set_taskmgr(true) {
-                Ok(()) => {
-                    self.taskmgr_stale.store(false, std::sync::atomic::Ordering::Relaxed);
-                    self.toast(tr!("Copie du Gestionnaire des tâches mise à jour"), false);
-                }
-                Err(e) => self.toast(e, true),
-            },
+            // question de Windows (UAC) puis attente : hors du fil de la fenêtre
+            Action::TaskmgrToggle => self.spawn_job(crate::travail::Travail::Gestionnaire(!self.taskmgr)),
+            Action::TaskmgrUpdate => self.spawn_job(crate::travail::Travail::Gestionnaire(true)),
             Action::SampleNow => self.sample_now(),
             Action::SetView(v) => self.s.view = v,
             Action::Trim(keys) => {
@@ -1586,8 +1596,7 @@ impl App {
         let (mut ok, mut errs, mut freed) = (0, Vec::new(), 0u64);
         for k in order {
             let Some(p) = self.proc(k) else { continue };
-            let n = p.name.to_ascii_lowercase();
-            if CRITICAL.contains(&n.as_str()) || k.pid <= 4 {
+            if vital(&p.name.to_ascii_lowercase()) || k.pid <= 4 {
                 errs.push(tr!("{x} est vital pour Windows", x = p.name));
                 continue;
             }
@@ -1618,7 +1627,7 @@ impl App {
         order
             .into_iter()
             .filter_map(|k| self.proc(k))
-            .filter(|p| p.key.pid > 4 && p.key.pid != self.self_pid && !CRITICAL.contains(&p.name.to_ascii_lowercase().as_str()))
+            .filter(|p| p.key.pid > 4 && p.key.pid != self.self_pid && !vital(&p.name.to_ascii_lowercase()))
             .map(|p| crate::travail::Cible { key: p.key, name: p.name.to_string(), mem: p.mem })
             .collect()
     }
@@ -1676,6 +1685,10 @@ impl App {
         if f.fin {
             self.game_active = false;
         }
+        if f.gestionnaire {
+            self.taskmgr = sys::taskmgr_replaced();
+            self.taskmgr_stale = sys::passerelle_a_poser();
+        }
         self.toast(f.message, f.erreur);
         self.sample_now();
     }
@@ -1708,26 +1721,61 @@ impl App {
         (n, freed, errs)
     }
 
+    /// Processus qu'on a le droit de figer : mêmes refus que le chasseur (Windows, l'Explorateur, les
+    /// agents IA, Lookout et ceux qui l'ont lancé…).
+    pub fn suspendables(&self, keys: &[Key]) -> Vec<Key> {
+        let Some(snap) = &self.snap else { return Vec::new() };
+        let intouchables = crate::qol::self_and_ancestors(snap, self.self_pid);
+        keys.iter().filter_map(|k| self.proc(*k)).filter(|p| !crate::alertes::protege(p, &intouchables) && !vital(&p.name.to_ascii_lowercase())).map(|p| p.key).collect()
+    }
+
+    /// Processus à laisser tranquilles avant de jouer : les jeux et les agents IA, avec tout ce qu'ils
+    /// ont lancé, Lookout et ceux qui l'ont lancé.
+    fn a_laisser(&self, snap: &Snapshot) -> HashSet<Key> {
+        let mut out = crate::qol::self_and_ancestors(snap, self.self_pid);
+        for p in &snap.procs {
+            let jeu = p.path.as_deref().is_some_and(crate::qol::is_game_path);
+            let ia = p.cmd.as_deref().is_some_and(hunter::is_ai_cmd);
+            if (jeu || ia) && !out.contains(&p.key) {
+                out.extend(hunter::kill_order(&snap.procs, p.key));
+            }
+        }
+        out
+    }
+
     /// Apps en arrière-plan à mettre en veille avant de jouer : processus de l'utilisateur > 64 Mo,
-    /// hors Windows, hors protégés (Discord, Steam…), hors fenêtre au premier plan et hors Vigie.
+    /// hors Windows, hors protégés (Discord, Steam…), hors jeux et agents IA, hors fenêtre au premier
+    /// plan et hors Vigie.
     pub fn trim_candidates(&self) -> Vec<Key> {
         let Some(snap) = &self.snap else { return Vec::new() };
         let fg = sys::foreground_pid();
+        let laisser = self.a_laisser(snap);
         snap.procs
             .iter()
-            .filter(|p| p.session == self.session && p.key.pid > 4 && p.key.pid != self.self_pid && p.key.pid != fg)
+            .filter(|p| p.session == self.session && p.key.pid > 4 && p.key.pid != fg && !laisser.contains(&p.key))
             .filter(|p| p.ws > 64 << 20)
             .filter(|p| {
                 let n = p.name.to_ascii_lowercase();
-                !hunter::is_protected_name(&n) && !CRITICAL.contains(&n.as_str()) && !self.s.whitelist.iter().any(|r| hunter::matches_rule(r, &p.name, p.cmd.as_deref()))
+                !hunter::is_protected_name(&n) && !vital(&n) && !self.s.whitelist.iter().any(|r| hunter::matches_rule(r, &p.name, p.cmd.as_deref()))
             })
             .map(|p| p.key)
             .collect()
     }
 
     // ---------- Mode avant de jouer ----------
+    /// Case d'un fantôme : le choix de l'utilisateur, sinon « sûr » du moment.
+    pub fn coche(&self, g: &Ghost) -> bool {
+        self.checked.get(&g.key).copied().unwrap_or(g.safe)
+    }
+
+    /// Fantômes sûrs, sauf ceux que l'utilisateur a décochés.
     pub fn safe_ghosts(&self) -> Vec<Ghost> {
-        self.ghosts.iter().filter(|g| g.safe).cloned().collect()
+        self.ghosts.iter().filter(|g| g.safe && self.coche(g)).cloned().collect()
+    }
+
+    /// Projets dont au moins un processus est suspendu.
+    pub fn projets_endormis(&self) -> Vec<crate::qol::Project> {
+        self.projects.iter().filter(|p| p.asleep()).cloned().collect()
     }
 
     /// Mode avant de jouer : le plan est préparé ici, exécuté sur un thread (aucun gel).
@@ -1754,6 +1802,12 @@ impl App {
 
 /// Les tuer provoque un écran bleu ou une déconnexion.
 pub const CRITICAL: &[&str] = &["system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "memory compression", "secure system", "lsaiso.exe"];
+
+/// Jamais terminés, même en admin : `CRITICAL`, l'affichage et les hôtes de services (la session ou
+/// Windows peut tomber avec). `sys::kill` demande en plus à Windows lui-même.
+pub fn vital(lower: &str) -> bool {
+    CRITICAL.contains(&lower) || ["svchost.exe", "dwm.exe", "fontdrvhost.exe"].contains(&lower)
+}
 
 pub fn human_bytes(b: u64) -> String {
     let fr = socle::i18n::current() == "fr";
@@ -1817,6 +1871,118 @@ mod tests {
         assert_eq!(app.busy, 0);
         app.apply(Action::Clean(Vec::new()));
         assert!(matches!(app.confirm, Some(Confirm::Game)), "liste vide : rien de plus");
+    }
+
+    fn instantane(procs: Vec<Proc>) -> Arc<Snapshot> {
+        Arc::new(Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false })
+    }
+
+    /// Un serveur qui répond toutes les 5 s n'est pas « sûr », ni en fenêtre ni avec `--avant-jeu`.
+    /// Vrai serveur jetable, mesuré par le vrai échantillonneur.
+    #[test]
+    fn serveur_utilise_jamais_sur() {
+        let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
+        // lancé par un intermédiaire qui meurt aussitôt : orphelin, comme un terminal fermé
+        let port = 48_100 + (std::process::id() % 400) as u16;
+        let js = format!("require('http').createServer((q,r)=>r.end('ok')).listen({port},'127.0.0.1');setTimeout(()=>process.exit(),40000)");
+        let lanceur = format!("const c=require('child_process').spawn(process.execPath,['-e',{js:?}],{{detached:true,stdio:'ignore',windowsHide:true}});c.unref();console.log(c.pid)");
+        let o = crate::jetable("node").args(["-e", &lanceur]).output().unwrap();
+        let pid: u32 = String::from_utf8_lossy(&o.stdout).trim().parse().expect("pid du serveur");
+        let demander = || std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut s| std::io::Write::write_all(&mut s, b"GET / HTTP/1.0\r\n\r\n").and_then(|_| std::io::Read::read_to_end(&mut s, &mut Vec::new()))).is_ok();
+        let t0 = std::time::Instant::now();
+        while !demander() && t0.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut vu = Vec::new();
+        for headless in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx, Settings { gpu: false, interval_ms: 700, ..Default::default() });
+            app.headless = headless;
+            let t0 = std::time::Instant::now();
+            while app.hist.cpu.0.len() < 4 && t0.elapsed() < Duration::from_secs(15) {
+                assert!(demander());
+                std::thread::sleep(Duration::from_millis(350));
+                app.tick();
+            }
+            let g = app.ghosts.iter().find(|g| app.snap.as_ref().is_some_and(|s| hunter::kill_order(&s.procs, g.key).iter().any(|k| k.pid == pid)));
+            vu.push(g.map(|g| (g.safe, g.reason.clone())));
+        }
+        let ct = sys::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == pid).map(|r| r.create_time);
+        if let Some(ct) = ct {
+            let _ = sys::kill(pid, ct);
+        }
+        for v in vu {
+            let (sur, raison) = v.expect("le serveur orphelin est proposé");
+            assert!(!sur, "« {raison} » ne doit pas être sûr");
+        }
+    }
+
+    /// Case décochée : protégée du mode jeu et de « Nettoyer les fantômes sûrs ». Sans choix, la case
+    /// suit « sûr », même quand il change.
+    #[test]
+    fn decocher_protege() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Settings::default());
+        let k = Key { pid: 4_000_000_001, ctime: 1 };
+        let g = |safe| Ghost { key: k, name: "factice.exe".into(), kind: hunter::Kind::DevServer, reason: String::new(), ram: 1 << 20, count: 1, safe, fix: Fix::KillTree, rule: "factice.exe".into(), cmd: None };
+        app.ghosts = vec![g(false)];
+        assert!(!app.coche(&app.ghosts[0]) && app.safe_ghosts().is_empty());
+        app.ghosts = vec![g(true)];
+        assert!(app.coche(&app.ghosts[0]) && app.safe_ghosts().len() == 1);
+        app.checked.insert(k, false);
+        assert!(app.safe_ghosts().is_empty(), "décoché : épargné");
+    }
+
+    /// Suspendre : refusé pour un protégé, demandé au-delà d'un processus. Processus inventés.
+    #[test]
+    fn suspendre_est_garde() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Settings::default());
+        let noms = ["outil.exe", "autre.exe", "lookout.exe", "explorer.exe", "dwm.exe"];
+        let procs: Vec<Proc> = noms.iter().enumerate().map(|(i, n)| crate::demo::proc_vide(4_000_000_000 + 4 * i as u32, n)).collect();
+        let k: Vec<Key> = procs.iter().map(|p| p.key).collect();
+        app.on_snapshot(instantane(procs));
+        assert_eq!(app.suspendables(&k), k[..2]);
+        app.apply(Action::Suspend(k[2..].to_vec(), true));
+        assert!(app.confirm.is_none() && app.last_toast().is_some_and(|t| t.contains("lookout.exe")));
+        app.apply(Action::Suspend(k.clone(), true));
+        assert!(matches!(&app.confirm, Some(Confirm::Suspend { keys, .. }) if keys[..] == k[..2]));
+    }
+
+    /// Terminer : jamais un processus vital, même trouvé par « Tout terminer ». Processus inventés.
+    #[test]
+    fn vitaux_jamais_vises() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Settings::default());
+        let procs: Vec<Proc> = ["svchost.exe", "dwm.exe", "csrss.exe", "outil.exe"].iter().enumerate().map(|(i, n)| crate::demo::proc_vide(4_000_000_000 + 4 * i as u32, n)).collect();
+        let k: Vec<Key> = procs.iter().map(|p| p.key).collect();
+        app.on_snapshot(instantane(procs));
+        assert_eq!(app.cibles(&k).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["outil.exe"]);
+        let (n, errs, _) = app.kill_keys_quiet(&k[..3], false);
+        assert_eq!((n, errs.len()), (0, 3));
+    }
+
+    /// Avant de jouer : ni le jeu, ni un agent IA, ni ce qu'ils ont lancé ne sont vidés de leur mémoire.
+    #[test]
+    fn veille_epargne_le_jeu_et_les_agents() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Settings::default());
+        let p = |pid: u32, nom: &str, parent: Option<u32>, chemin: &str, cmd: &str| {
+            let mut x = crate::demo::proc_vide(4_000_000_000 + pid, nom);
+            x.parent = parent.map(|q| Key { pid: 4_000_000_000 + q, ctime: (4_000_000_000u32 + q) as i64 });
+            x.ws = 6 << 30;
+            x.path = Some(Arc::from(chemin));
+            x.cmd = Some(Arc::from(cmd));
+            x
+        };
+        app.on_snapshot(instantane(vec![
+            p(4, "jeu.exe", None, r"D:\Games\Jeu\jeu.exe", ""),
+            p(8, "aide.exe", Some(4), r"C:\x\aide.exe", ""),
+            p(12, "node.exe", None, r"C:\n\node.exe", r"node C:\npm\node_modules\@anthropic-ai\claude-code\cli.js"),
+            p(16, "node.exe", Some(12), r"C:\n\node.exe", "node serveur-mcp.js"),
+            p(20, "navigateur.exe", None, r"C:\n\navigateur.exe", ""),
+        ]));
+        assert_eq!(app.trim_candidates().iter().map(|k| k.pid - 4_000_000_000).collect::<Vec<_>>(), [20]);
     }
 
     /// Regroupement par programme : une ligne qui additionne, dépliable, et dont la sélection vise tous ses processus.
@@ -1952,6 +2118,9 @@ mod tests {
                 idle_secs: 0.0,
                 age_secs: 0.0,
                 idle_min: false,
+                calme_secs: 0.0,
+                io_ops: 0,
+                clients: false,
             })
             .collect();
         app.on_snapshot(Arc::new(Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));

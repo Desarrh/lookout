@@ -55,6 +55,8 @@ pub enum Travail {
     Finir,
     /// relancer un serveur de dev coupé par Lookout (nom, commande)
     Relancer(String, Box<crate::relance::Relance>),
+    /// Ctrl+Maj+Échap ouvre Lookout, ou de nouveau le Gestionnaire de Windows (question admin)
+    Gestionnaire(bool),
 }
 
 /// Résultat renvoyé à l'interface.
@@ -68,6 +70,8 @@ pub struct Fini {
     pub jeu: bool,
     /// mode jeu : terminé
     pub fin: bool,
+    /// l'état du remplacement du Gestionnaire est à relire
+    pub gestionnaire: bool,
 }
 
 fn tuer(cibles: &[Cible], errs: &mut Vec<String>) -> (usize, u64) {
@@ -161,6 +165,13 @@ pub fn executer(t: Travail) -> Fini {
             let (message, erreur, _) = finir();
             Fini { message, erreur, fin: true, ..Default::default() }
         }
+        Travail::Gestionnaire(on) => {
+            let (message, erreur) = match sys::set_taskmgr(on) {
+                Ok(()) => (if on { tr!("Ctrl+Maj+Échap ouvre maintenant Lookout") } else { tr!("Gestionnaire des tâches Windows rétabli") }.to_string(), false),
+                Err(e) => (e, true),
+            };
+            Fini { message, erreur, gestionnaire: true, ..Default::default() }
+        }
         Travail::Relancer(nom, r) => match crate::relance::lancer(&r, !socle::testmode::enabled(), std::time::Duration::from_secs(2)) {
             Ok(_) => Fini {
                 message: tr!("« {x} » relancé, sans ses anciennes variables d’environnement", x = nom),
@@ -220,7 +231,7 @@ fn jouer(plan: PlanJeu) -> Fini {
     etat.save();
     let msg = if parts.is_empty() { tr!("Mode jeu actif — rien à nettoyer").to_string() } else { tr!("Mode jeu : {x}", x = parts.join(" · ")) };
     let (message, erreur) = if errs.is_empty() { (msg, false) } else { (format!("{msg} — {}", errs[0]), true) };
-    Fini { message, erreur, libere, journal, jeu: true, fin: false }
+    Fini { message, erreur, libere, journal, jeu: true, ..Default::default() }
 }
 
 /// Passe en Performances élevées ; renvoie le plan précédent (à restaurer).

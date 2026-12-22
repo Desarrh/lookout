@@ -1338,6 +1338,7 @@ impl App {
         let p = self.pal;
         let ctx = ui.ctx().clone();
         let mut answer = None;
+        let mut quitter = false;
         match &self.confirm {
             None => return,
             Some(Confirm::Kill { keys, tree, names }) => {
@@ -1366,6 +1367,40 @@ impl App {
                     });
                 });
                 let _ = keys;
+            }
+            Some(Confirm::Suspend { keys, names }) => {
+                egui::Window::new(tr!("Suspendre {n} processus ?|Suspendre {n} processus ?", n = keys.len())).id(egui::Id::new("suspendre")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(&ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(names);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(tr!("Suspendre   Entrée")).color(p.on_accent).strong()).fill(p.accent)).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button(tr!("Annuler   Échap")).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            }
+            Some(Confirm::Quitter) => {
+                let pj = self.projets_endormis();
+                egui::Window::new(tr!("{n} projet endormi|{n} projets endormis", n = pj.len())).id(egui::Id::new("quitter")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(&ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(pj.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", "));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(tr!("Réveiller et fermer   Entrée")).color(p.on_accent).strong()).fill(p.accent)).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button(tr!("Fermer")).clicked() {
+                            quitter = true;
+                        }
+                        if ui.button(tr!("Annuler   Échap")).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
             }
             Some(Confirm::Clean(keys)) => {
                 // Règle de sûreté : le chasseur ne termine rien sans ce « oui » (toujours demandé)
@@ -1445,10 +1480,23 @@ impl App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             answer = Some(false);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        // une touche restée enfoncée (Entrée dans la palette, un peu longue) ne valide rien
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. }))) {
             answer = Some(true);
         }
+        if quitter {
+            self.confirm = None;
+            self.quitter = true;
+            return;
+        }
         match (answer, self.confirm.take()) {
+            (Some(true), Some(Confirm::Suspend { keys, .. })) => self.actions.push(Action::SuspendNow(keys, true)),
+            (Some(true), Some(Confirm::Quitter)) => {
+                for pj in self.projets_endormis() {
+                    self.reveiller_projet(&pj.dir);
+                }
+                self.quitter = true;
+            }
             (Some(true), Some(Confirm::Kill { keys, tree, .. })) => self.actions.push(Action::KillNow(keys, tree)),
             (Some(true), Some(Confirm::Clean(keys))) => {
                 let vivants: Vec<Key> = keys.into_iter().filter(|k| self.ghosts.iter().any(|g| g.key == *k)).collect();
@@ -1603,7 +1651,7 @@ impl App {
         if !self.elevated {
             v.push(Command::new("elevate", tr!("Relancer en administrateur")).group(tr!("Système")).icon(Icon::Shield));
         }
-        if self.taskmgr_stale.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.taskmgr_stale {
             v.insert(0, Command::new("taskmgr_update", tr!("Mettre à jour la copie du Gestionnaire (Program Files, admin)")).group(tr!("Système")).icon(Icon::Shield));
         }
         // V2 : projets en cours

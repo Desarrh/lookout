@@ -7,7 +7,7 @@
 //! - silence total pendant un jeu ou une appli en plein écran : l'alerte est mise de côté et
 //!   montrée ensuite, marquée « pendant le jeu » ;
 //! - jamais de proposition de fermeture pour un processus protégé, système ou ancêtre de Lookout.
-use crate::app::CRITICAL;
+use crate::app::vital;
 use crate::hunter;
 use crate::qol::Project;
 use crate::sampler::{Key, Proc};
@@ -169,7 +169,7 @@ pub fn protege(p: &Proc, intouchables: &HashSet<Key>) -> bool {
         || p.session == 0
         || intouchables.contains(&p.key)
         || hunter::is_protected_name(&n)
-        || CRITICAL.contains(&n.as_str())
+        || vital(&n)
         || p.cmd.as_deref().is_some_and(hunter::is_ai_cmd)
 }
 
@@ -245,6 +245,9 @@ mod tests {
             idle_secs: 0.0,
             age_secs: 0.0,
             idle_min: false,
+            calme_secs: 0.0,
+            io_ops: 0,
+            clients: false,
         }
     }
 

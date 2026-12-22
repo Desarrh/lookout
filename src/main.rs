@@ -14,6 +14,7 @@ mod journal;
 mod origine;
 mod pdh;
 mod qol;
+mod reglages;
 mod relance;
 mod sampler;
 mod startup;
@@ -244,10 +245,27 @@ impl ApplicationHandler<UserEvent> for Runner {
         let resp = gfx.egui.on_window_event(&gfx.window, &event);
         match event {
             WindowEvent::CloseRequested => {
+                // des projets endormis le resteraient : le dire une fois. Un 2e « fermer » ferme.
+                let visible = !gfx.window.is_minimized().unwrap_or(false);
+                if let Some(app) = self.app.as_mut()
+                    && visible
+                    && !matches!(app.confirm, Some(app::Confirm::Quitter))
+                    && !app.projets_endormis().is_empty()
+                {
+                    app.confirm = Some(app::Confirm::Quitter);
+                    gfx.window.request_redraw();
+                    return;
+                }
                 self.save();
                 el.exit();
             }
-            WindowEvent::RedrawRequested => self.paint(),
+            WindowEvent::RedrawRequested => {
+                self.paint();
+                if self.app.as_ref().is_some_and(|a| a.quitter) {
+                    self.save();
+                    el.exit();
+                }
+            }
             WindowEvent::Moved(_) => {
                 if self.app.as_ref().is_some_and(|a| a.hab.suit_le_bureau()) {
                     gfx.window.request_redraw();
@@ -417,6 +435,10 @@ fn headless_game(enter: bool, json: bool) -> i32 {
         a.run_game_mode();
         // sans fenêtre : on attend la fin du travail (thread) avant de répondre
         a.wait_jobs(Duration::from_secs(60));
+        // point de départ du prochain appel : ce qui n'aura pas bougé d'ici là sera prouvé inactif
+        if let Some(s) = &a.snap {
+            journal::Releve::save(&s.procs);
+        }
         (a.last_toast().unwrap_or_default(), a.game_freed, 0)
     } else {
         // léger : ni egui ni thread de mesure
@@ -759,6 +781,10 @@ fn main() {
     if let Some(code) = agent::commande(&args) {
         std::process::exit(code);
     }
+    // copie de Program Files ouverte par Ctrl+Maj+Échap : elle passe la main au vrai Lookout, sans droits admin
+    if !args.iter().any(|a| a.starts_with("--")) && sys::passerelle() {
+        return;
+    }
     // ancien nom « Vigie » : réglages et journal déplacés vers « Lookout » avant toute lecture
     const CLI: &[&str] = &["--pause-projet", "--reveil-projet", "--etat-projets", "--set-taskmgr", "--avant-jeu", "--apres-jeu", "--etat-dev", "--memoire-jeu", "--memoire-jeu-dossier", "--couper-dev"];
     let cli = args.iter().any(|a| CLI.contains(&a.as_str()));
@@ -766,7 +792,14 @@ fn main() {
     socle::crash::install(nom, env!("CARGO_PKG_VERSION"));
     if let Some(i) = args.iter().position(|a| a == "--set-taskmgr") {
         let on = args.get(i + 1).map(|v| v == "on").unwrap_or(false);
-        std::process::exit(if sys::set_taskmgr_direct(on).is_ok() { 0 } else { 1 });
+        // sans les droits, demande l'autorisation (issue de secours du README)
+        std::process::exit(match sys::set_taskmgr(on) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
     }
     let json = args.iter().any(|a| a == "--json");
     // pour Launcher : mettre un projet en pause / le réveiller sans ouvrir la fenêtre

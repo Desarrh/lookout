@@ -114,7 +114,9 @@ pub struct Raw {
     pub ws: u64,
     pub io_read: u64,
     pub io_write: u64,
-    pub io_other: u64,
+    /// nombre d'opérations d'entrée-sortie (fichiers, tubes, réseau) depuis le lancement : une requête
+    /// servie le fait bouger, même quand elle coûte trop peu de processeur pour être mesurée
+    pub io_ops: u64,
     pub threads: u32,
     pub handles: u32,
     pub session: u32,
@@ -174,7 +176,7 @@ pub fn query_processes(buf: &mut Vec<u8>) -> Vec<Raw> {
             ws: p.WorkingSetSize as u64,
             io_read: p.ReadTransferCount.max(0) as u64,
             io_write: p.WriteTransferCount.max(0) as u64,
-            io_other: p.OtherTransferCount.max(0) as u64,
+            io_ops: p.ReadOperationCount.wrapping_add(p.WriteOperationCount).wrapping_add(p.OtherOperationCount).max(0) as u64,
             threads: p.NumberOfThreads,
             handles: p.HandleCount,
             session: p.SessionId,
@@ -388,14 +390,21 @@ pub fn windows() -> HashMap<u32, String> {
     map
 }
 
-/// Toutes les fenêtres de premier niveau d'un processus (pour une fermeture propre).
+/// Le bureau et la barre des tâches : leur demander de se fermer ouvre « Arrêter Windows ».
+const CLASSES_BUREAU: &[&str] = &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+
+/// Fenêtres visibles de premier niveau d'un processus, sans le bureau ni la barre des tâches.
 fn top_windows_of(pid: u32) -> Vec<HWND> {
     unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
         let (pid, v) = unsafe { &mut *(lp as *mut (u32, Vec<HWND>)) };
         let mut p = 0u32;
         unsafe { wm::GetWindowThreadProcessId(h, &mut p) };
-        if p == *pid && unsafe { wm::GetWindow(h, wm::GW_OWNER).is_null() } {
-            v.push(h);
+        if p == *pid && unsafe { wm::IsWindowVisible(h) != 0 && wm::GetWindow(h, wm::GW_OWNER).is_null() } {
+            let mut classe = [0u16; 64];
+            let n = unsafe { wm::GetClassNameW(h, classe.as_mut_ptr(), classe.len() as i32) }.max(0) as usize;
+            if !CLASSES_BUREAU.contains(&String::from_utf16_lossy(&classe[..n]).as_str()) {
+                v.push(h);
+            }
         }
         1
     }
@@ -406,7 +415,7 @@ fn top_windows_of(pid: u32) -> Vec<HWND> {
 
 pub fn focus_window_of(pid: u32) -> bool {
     let ws = top_windows_of(pid);
-    let Some(&h) = ws.iter().find(|&&h| unsafe { wm::IsWindowVisible(h) } != 0) else { return false };
+    let Some(&h) = ws.first() else { return false };
     unsafe {
         if wm::IsIconic(h) != 0 {
             wm::ShowWindow(h, wm::SW_RESTORE);
@@ -426,10 +435,20 @@ pub struct Port {
     pub toutes: bool,
 }
 
-/// Ports TCP en écoute et UDP ouverts, par processus. Deux appels IP Helper par famille, ~0,2 ms.
+/// Ports TCP en écoute et UDP ouverts, par processus.
 pub fn ports() -> HashMap<u32, Vec<Port>> {
+    reseau(true).0
+}
+
+/// Ports ouverts par processus (UDP seulement si demandé), et processus dont un port en écoute a un
+/// client connecté en ce moment (un onglet ouvert sur un serveur de dev, par exemple).
+pub fn reseau(avec_udp: bool) -> (HashMap<u32, Vec<Port>>, std::collections::HashSet<u32>) {
     use windows_sys::Win32::NetworkManagement::IpHelper as ip;
+    // états TCP de Windows (MIB_TCP_STATE)
+    const ECOUTE: u32 = 2;
+    const ETABLIE: u32 = 5;
     let mut map: HashMap<u32, Vec<Port>> = HashMap::new();
+    let mut etablies: Vec<(u32, u16)> = Vec::new();
     let fetch = |udp: bool, af: u32| -> Vec<u8> {
         let mut size = 0u32;
         let mut buf: Vec<u8> = Vec::new();
@@ -438,7 +457,7 @@ pub fn ports() -> HashMap<u32, Vec<Port>> {
                 if udp {
                     ip::GetExtendedUdpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, ip::UDP_TABLE_OWNER_PID, 0)
                 } else {
-                    ip::GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, ip::TCP_TABLE_OWNER_PID_LISTENER, 0)
+                    ip::GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, ip::TCP_TABLE_OWNER_PID_ALL, 0)
                 }
             };
             if r == 0 {
@@ -474,24 +493,36 @@ pub fn ports() -> HashMap<u32, Vec<Port>> {
     };
     // TCP v4 : state, local, lport, remote, rport, pid
     for r in rows(&fetch(false, 2), 24) {
-        add(u(r, 20), Port { tcp: true, port: port(u(r, 8)), local_only: r[4] == 127, toutes: u(r, 4) == 0 });
+        match u(r, 0) {
+            ECOUTE => add(u(r, 20), Port { tcp: true, port: port(u(r, 8)), local_only: r[4] == 127, toutes: u(r, 4) == 0 }),
+            ETABLIE => etablies.push((u(r, 20), port(u(r, 8)))),
+            _ => {}
+        }
     }
     // TCP v6 : addr[16], scope, lport, raddr[16], rscope, rport, state, pid
     for r in rows(&fetch(false, 23), 56) {
         let lo = r[..15].iter().all(|&b| b == 0) && r[15] == 1;
-        add(u(r, 52), Port { tcp: true, port: port(u(r, 20)), local_only: lo, toutes: r[..16] == [0; 16] });
+        match u(r, 48) {
+            ECOUTE => add(u(r, 52), Port { tcp: true, port: port(u(r, 20)), local_only: lo, toutes: r[..16] == [0; 16] }),
+            ETABLIE => etablies.push((u(r, 52), port(u(r, 20)))),
+            _ => {}
+        }
     }
-    for r in rows(&fetch(true, 2), 12) {
-        add(u(r, 8), Port { tcp: false, port: port(u(r, 4)), local_only: r[0] == 127, toutes: u(r, 0) == 0 });
-    }
-    for r in rows(&fetch(true, 23), 28) {
-        let lo = r[..15].iter().all(|&b| b == 0) && r[15] == 1;
-        add(u(r, 24), Port { tcp: false, port: port(u(r, 20)), local_only: lo, toutes: r[..16] == [0; 16] });
+    if avec_udp {
+        for r in rows(&fetch(true, 2), 12) {
+            add(u(r, 8), Port { tcp: false, port: port(u(r, 4)), local_only: r[0] == 127, toutes: u(r, 0) == 0 });
+        }
+        for r in rows(&fetch(true, 23), 28) {
+            let lo = r[..15].iter().all(|&b| b == 0) && r[15] == 1;
+            add(u(r, 24), Port { tcp: false, port: port(u(r, 20)), local_only: lo, toutes: r[..16] == [0; 16] });
+        }
     }
     for v in map.values_mut() {
         v.sort_by_key(|p| (!p.tcp, p.port));
     }
-    map
+    // un client : une connexion établie dont le port local est l'un de ceux que le processus écoute
+    let clients = etablies.into_iter().filter(|(pid, p)| map.get(pid).is_some_and(|v| v.iter().any(|x| x.tcp && x.port == *p))).map(|(pid, _)| pid).collect();
+    (map, clients)
 }
 
 // ---------- Totaux système ----------
@@ -551,8 +582,17 @@ pub fn standby_bytes() -> Option<u64> {
 }
 
 // ---------- Actions ----------
+/// Windows s'arrête (écran bleu) si ce processus meurt : c'est lui qui le dit, sans liste à tenir.
+fn est_critique(h: &Handle) -> bool {
+    let mut c = 0;
+    (unsafe { th::IsProcessCritical(h.0, &mut c) }) != 0 && c != 0
+}
+
 pub fn kill(pid: u32, ctime: i64) -> Result<(), String> {
     let h = open_checked(pid, ctime, th::PROCESS_TERMINATE, "tuer")?;
+    if est_critique(&h) {
+        return Err(tr!("vital pour Windows").into());
+    }
     if unsafe { th::TerminateProcess(h.0, 1) } == 0 {
         return Err(last_err());
     }
@@ -674,13 +714,15 @@ pub fn vram_totale() -> u64 {
     })
 }
 
-/// Demande poliment aux fenêtres de se fermer (comme cliquer sur ×). Renvoie false s'il n'y en a aucune.
-pub fn close_gracefully(pid: u32) -> bool {
+/// Demande poliment aux fenêtres visibles de se fermer (comme cliquer sur ×). `Ok(false)` : il n'y en a
+/// aucune ; `Err` : le processus a changé entre-temps (PID réutilisé).
+pub fn close_gracefully(pid: u32, ctime: i64) -> Result<bool, String> {
+    let _h = open_checked(pid, ctime, 0, "fermer")?;
     let ws = top_windows_of(pid);
     for &h in &ws {
         unsafe { wm::PostMessageW(h, wm::WM_CLOSE, 0, 0) };
     }
-    !ws.is_empty()
+    Ok(!ws.is_empty())
 }
 
 fn last_err() -> String {
@@ -764,19 +806,22 @@ pub fn foreground_pid() -> u32 {
 
 // ---------- Élévation et privilèges ----------
 pub fn is_elevated() -> bool {
-    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
     static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(|| unsafe {
-        let mut tok: HANDLE = std::ptr::null_mut();
-        if th::OpenProcessToken(th::GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
-            return false;
-        }
-        let tok = Handle(tok);
-        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut n = 0u32;
-        let ok = GetTokenInformation(tok.0, TokenElevation, (&mut e as *mut TOKEN_ELEVATION).cast(), 4, &mut n);
-        ok != 0 && e.TokenIsElevated != 0
-    })
+    *CACHE.get_or_init(|| jeton(unsafe { th::GetCurrentProcess() }, windows_sys::Win32::Security::TOKEN_QUERY).and_then(|t| jeton_eleve(&t)).unwrap_or(false))
+}
+
+fn jeton(process: HANDLE, acces: u32) -> Option<Handle> {
+    let mut tok: HANDLE = std::ptr::null_mut();
+    (unsafe { th::OpenProcessToken(process, acces, &mut tok) } != 0).then_some(Handle(tok))
+}
+
+/// Ce jeton a-t-il les droits admin ? `None` si Windows refuse de répondre.
+fn jeton_eleve(tok: &Handle) -> Option<bool> {
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TokenElevation};
+    let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut n = 0u32;
+    let ok = unsafe { GetTokenInformation(tok.0, TokenElevation, (&mut e as *mut TOKEN_ELEVATION).cast(), 4, &mut n) };
+    (ok != 0).then_some(e.TokenIsElevated != 0)
 }
 
 pub fn enable_privilege(name: &str) -> bool {
@@ -804,6 +849,8 @@ pub fn run_elevated(args: &str, wait: bool) -> bool {
     let exe = wide(&exe.to_string_lossy());
     let verb = wide("runas");
     let params = wide(args);
+    // appelé aussi depuis un fil de travail : ShellExecuteEx a besoin de COM sur son fil
+    unsafe { windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32) };
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -922,16 +969,28 @@ pub fn power_scheme_name(guid: &str) -> String {
 
 // ---------- Remplacer le Gestionnaire des tâches (Ctrl+Maj+Échap) ----------
 const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe";
+/// À côté de « Debugger » : le Lookout de l'utilisateur, celui que la copie de Program Files ouvre.
+/// Dans HKLM, donc impossible à changer sans droits admin.
+const VRAI: &str = "LookoutExe";
 
-/// Valeur « Debugger » actuelle de taskmgr.exe (même technique que Process Explorer).
-pub fn taskmgr_debugger() -> Option<String> {
+fn valeur_ifeo(nom: &str) -> Option<String> {
     use windows_sys::Win32::System::Registry::*;
     let mut buf = [0u16; 1024];
     let mut n = (buf.len() * 2) as u32;
-    let r = unsafe {
-        RegGetValueW(HKEY_LOCAL_MACHINE, wide(IFEO).as_ptr(), wide("Debugger").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut n)
-    };
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, wide(IFEO).as_ptr(), wide(nom).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut n) };
     (r == 0).then(|| from_wide(&buf))
+}
+
+fn poser_ifeo(nom: &str, v: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::*;
+    let v = wide(v);
+    let r = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(IFEO).as_ptr(), wide(nom).as_ptr(), REG_SZ, v.as_ptr().cast(), (v.len() * 2) as u32) };
+    if r == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r as i32).to_string()) }
+}
+
+/// Valeur « Debugger » actuelle de taskmgr.exe (même technique que Process Explorer).
+pub fn taskmgr_debugger() -> Option<String> {
+    valeur_ifeo("Debugger")
 }
 
 /// Copie inscrite dans IFEO : `%ProgramFiles%\Lookout\Lookout.exe`. Un exe sous `C:\Dev\…\dist`
@@ -941,18 +1000,66 @@ pub fn taskmgr_target() -> Option<std::path::PathBuf> {
     std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join("Lookout").join("Lookout.exe"))
 }
 
-/// La copie de Program Files inscrite dans IFEO diffère-t-elle de l'exe en cours ? (lecture des
-/// deux fichiers, ~6 Mo chacun : à appeler sur un thread). Faux si l'option n'est pas active
-/// ou si c'est la copie elle-même qui tourne.
-pub fn taskmgr_copy_stale() -> bool {
+fn meme_chemin(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Le vrai Lookout noté dans HKLM, s'il existe et n'est pas la copie elle-même.
+fn vrai_lookout(valeur: Option<String>, copie: &std::path::Path) -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(valeur?.trim().trim_matches('"'));
+    let exe = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"));
+    (exe && p.is_absolute() && p.is_file() && !meme_chemin(&p, copie)).then_some(p)
+}
+
+/// Remplacement actif, mais posé par une version d'avant la passerelle (ou le vrai Lookout a été
+/// déplacé) : Ctrl+Maj+Échap ouvre la copie, qui prend du retard à chaque mise à jour. Une seule
+/// autorisation admin règle la question pour de bon. Deux lectures du registre.
+pub fn passerelle_a_poser() -> bool {
     let (Some(t), Ok(me)) = (taskmgr_target(), std::env::current_exe()) else { return false };
-    if !taskmgr_replaced() || me.eq(&t) || !t.is_file() {
+    taskmgr_replaced() && !meme_chemin(&me, &t) && vrai_lookout(valeur_ifeo(VRAI), &t).is_none()
+}
+
+/// Copie de Program Files (ouverte par Ctrl+Maj+Échap) : ouvre le vrai Lookout et renvoie vrai. Faux :
+/// ce n'est pas la copie, ou le vrai Lookout manque ou refuse de démarrer ; la copie s'affiche alors.
+pub fn passerelle() -> bool {
+    let (Some(t), Ok(me)) = (taskmgr_target(), std::env::current_exe()) else { return false };
+    meme_chemin(&me, &t) && vrai_lookout(valeur_ifeo(VRAI), &t).is_some_and(|exe| ouvrir_sans_admin(&exe))
+}
+
+/// Ouvre `exe` **sans** droits admin. Windows donne à la copie ceux du Gestionnaire des tâches, sans
+/// question ; le vrai Lookout est dans un dossier que tout programme peut modifier : l'ouvrir avec ces
+/// droits les donnerait à n'importe qui. On prend le jeton de l'Explorateur ; à défaut, on refuse.
+fn ouvrir_sans_admin(exe: &std::path::Path) -> bool {
+    use windows_sys::Win32::Security::*;
+    let dossier = exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    if !is_elevated() {
+        let Ok(c) = std::process::Command::new(exe).current_dir(dossier).spawn() else { return false };
+        unsafe { wm::AllowSetForegroundWindow(c.id()) };
+        return true;
+    }
+    let mut pid = 0u32;
+    unsafe { wm::GetWindowThreadProcessId(wm::GetShellWindow(), &mut pid) };
+    let Some(tok) = (pid != 0).then(|| open(pid, th::PROCESS_QUERY_LIMITED_INFORMATION)).flatten().and_then(|h| jeton(h.0, TOKEN_DUPLICATE | TOKEN_QUERY)) else { return false };
+    if jeton_eleve(&tok) != Some(false) {
         return false;
     }
-    match (std::fs::read(&t), std::fs::read(&me)) {
-        (Ok(a), Ok(b)) => a != b,
-        _ => false,
+    let mut dup: HANDLE = std::ptr::null_mut();
+    let acces = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+    if unsafe { DuplicateTokenEx(tok.0, acces, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut dup) } == 0 {
+        return false;
     }
+    let dup = Handle(dup);
+    let mut si: th::STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<th::STARTUPINFOW>() as u32;
+    let mut pi: th::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let nom = wide(&exe.to_string_lossy());
+    let mut ligne = wide(&format!("\"{}\"", exe.display()));
+    if unsafe { th::CreateProcessWithTokenW(dup.0, 0, nom.as_ptr(), ligne.as_mut_ptr(), 0, std::ptr::null(), wide(&dossier.to_string_lossy()).as_ptr(), &si, &mut pi) } == 0 {
+        return false;
+    }
+    let _h = (Handle(pi.hProcess), Handle(pi.hThread));
+    unsafe { wm::AllowSetForegroundWindow(pi.dwProcessId) };
+    true
 }
 
 pub fn taskmgr_replaced() -> bool {
@@ -970,32 +1077,31 @@ fn debugger_est_nous(d: &str) -> bool {
     d.eq_ignore_ascii_case(&target) || d.eq_ignore_ascii_case(&me) || ancien
 }
 
-/// Écrit/efface la clé (admin requis : appelé par une instance relancée avec `--set-taskmgr on|off`).
-pub fn set_taskmgr_direct(on: bool) -> Result<(), String> {
+/// Écrit ou efface la clé et la copie (droits admin).
+fn set_taskmgr_direct(on: bool) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::*;
-    let r = unsafe {
-        if on {
-            // copie dans Program Files (dossier protégé), et c'est ce chemin-là qui est inscrit
-            let me = std::env::current_exe().map_err(|e| e.to_string())?;
-            let target = taskmgr_target().ok_or(tr!("ProgramFiles introuvable"))?;
-            std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| format!("Program Files : {e}"))?;
-            if !me.eq(&target) {
-                std::fs::copy(&me, &target).map_err(|e| tr!("copie vers {d} : {e}", d = target.display(), e = e))?;
-            }
-            let v = wide(&format!("\"{}\"", target.display()));
-            RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(IFEO).as_ptr(), wide("Debugger").as_ptr(), REG_SZ, v.as_ptr().cast(), (v.len() * 2) as u32)
-        } else {
-            let r = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, wide(IFEO).as_ptr(), wide("Debugger").as_ptr());
-            if let Some(t) = taskmgr_target() {
-                let _ = std::fs::remove_file(&t);
-                let _ = std::fs::remove_dir(t.parent().unwrap());
-            }
-            if r == 2 { 0 } else { r }
+    let target = taskmgr_target().ok_or(tr!("ProgramFiles introuvable"))?;
+    if on {
+        // copie dans Program Files (dossier protégé) : c'est elle qui est inscrite, et elle ouvre le vrai Lookout
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| format!("Program Files : {e}"))?;
+        if !meme_chemin(&me, &target) {
+            std::fs::copy(&me, &target).map_err(|e| tr!("copie vers {d} : {e}", d = target.display(), e = e))?;
+            // lancé par l'ancien nom : noter celui qui reste
+            let nouveau = me.with_file_name("Lookout.exe");
+            poser_ifeo(VRAI, &if nouveau.is_file() { nouveau } else { me }.to_string_lossy())?;
         }
-    };
-    if r == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r as i32).to_string()) }
+        return poser_ifeo("Debugger", &format!("\"{}\"", target.display()));
+    }
+    let r = unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, wide(IFEO).as_ptr(), wide("Debugger").as_ptr()) };
+    unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, wide(IFEO).as_ptr(), wide(VRAI).as_ptr()) };
+    let _ = std::fs::remove_file(&target);
+    let _ = std::fs::remove_dir(target.parent().unwrap());
+    if r == 0 || r == 2 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r as i32).to_string()) }
 }
 
+/// Remplace le Gestionnaire des tâches, ou le rend. Bloque le temps de la question de Windows : jamais
+/// sur le fil de la fenêtre. Au plus une question.
 pub fn set_taskmgr(on: bool) -> Result<(), String> {
     if is_elevated() {
         return set_taskmgr_direct(on);
@@ -1139,6 +1245,46 @@ mod tests {
             assert!(super::debugger_est_nous(&format!("\"{}\"", t.display())));
         }
         assert!(!super::debugger_est_nous(r#""C:\Tools\procexp64.exe""#));
+    }
+
+    /// Passerelle : le vrai Lookout seulement s'il existe encore et n'est pas la copie (sinon elle
+    /// s'ouvrirait sans fin). Rien n'est lu ni écrit dans le registre.
+    #[test]
+    fn passerelle_vers_le_vrai_lookout() {
+        use super::vrai_lookout as v;
+        let moi = std::env::current_exe().unwrap();
+        let copie = std::path::Path::new(r"C:\Program Files\Lookout\Lookout.exe");
+        let s = |p: &std::path::Path| Some(p.to_string_lossy().into_owned());
+        assert_eq!(v(s(&moi), copie), Some(moi.clone()));
+        assert_eq!(v(Some(format!("\"{}\"", moi.display())), copie), Some(moi.clone()));
+        assert_eq!(v(s(&moi), std::path::Path::new(&moi.to_string_lossy().to_uppercase())), None, "la copie elle-même");
+        assert_eq!(v(Some(r"C:\nexiste\pas\Lookout.exe".into()), copie), None);
+        assert_eq!(v(s(moi.parent().unwrap()), copie), None, "un dossier");
+        assert_eq!(v(None, copie), None);
+        assert!(!super::passerelle(), "ce programme n'est pas la copie de Program Files");
+    }
+
+    /// « Fermer proprement » : ni un PID réutilisé, ni un programme sans fenêtre visible.
+    #[test]
+    fn fermer_verifie_le_processus() {
+        let moi = std::process::id();
+        let ct = super::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == moi).unwrap().create_time;
+        assert!(super::close_gracefully(moi, ct + 1).is_err());
+        assert_eq!(super::close_gracefully(moi, ct), Ok(false));
+    }
+
+    /// Un client connecté à un port en écoute est vu, et disparaît avec la connexion.
+    #[test]
+    fn clients_connectes() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let moi = std::process::id();
+        let port = l.local_addr().unwrap().port();
+        assert!(super::reseau(false).0[&moi].iter().any(|p| p.tcp && p.port == port && p.local_only));
+        let c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (s, _) = l.accept().unwrap();
+        assert!(super::reseau(false).1.contains(&moi));
+        drop((c, s));
+        assert!(super::reseau(false).0.values().flatten().all(|p| p.tcp), "UDP seulement sur demande");
     }
 
     /// Renommage Vigie → Lookout : profil factice aux anciens noms, migré comme au premier démarrage.

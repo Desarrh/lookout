@@ -9,7 +9,8 @@
 //! - **Lourd et inactif** : arbre sans fenêtre, > 250 Mo, aucune activité depuis 10 min.
 //! - **VM WSL / Docker** : vmmem, arrêtable avec `wsl --shutdown`.
 //!
-//! « Sûr » (pré-coché) seulement quand l'arrêt ne peut rien casser d'utile.
+//! « Sûr » (pré-coché) seulement quand l'arrêt ne peut rien casser d'utile : l'inactivité doit être
+//! **prouvée** (`Proc::calme_secs`), jamais devinée, et rien dans l'arbre ne doit être suspendu.
 use crate::sampler::{Key, Proc, Snapshot};
 use socle::tr;
 use std::collections::{HashMap, HashSet};
@@ -264,6 +265,8 @@ pub fn hunt(snap: &Snapshot, cx: &Context) -> Vec<Ghost> {
         let secs = ps.iter().map(|p| p.idle_secs).fold(f32::MAX, f32::min);
         if ps.iter().all(|p| p.idle_min) { format!("≈ {}", human_idle(secs)) } else { human_idle(secs) }
     };
+    // calme prouvé de tout l'arbre ; 0 s'il a un client ou un processus suspendu (endormi exprès)
+    let tree_calme = |ks: &[Key]| ks.iter().filter_map(|k| by_key.get(k)).map(|p| if p.clients || p.suspended { 0.0 } else { p.calme_secs }).fold(f32::MAX, f32::min);
     let tree_safe_from_protected = |ks: &[Key]| {
         ks.iter().all(|k| {
             !protected.contains(k)
@@ -404,7 +407,6 @@ pub fn hunt(snap: &Snapshot, cx: &Context) -> Vec<Ghost> {
             }
             let rp = by_key.get(&root).copied().unwrap_or(p);
             let orphan = rp.parent.is_none();
-            let idle = tree_idle(&ks);
             let ports: Vec<String> = ks
                 .iter()
                 .filter_map(|k| by_key.get(k))
@@ -424,7 +426,7 @@ pub fn hunt(snap: &Snapshot, cx: &Context) -> Vec<Ghost> {
                     reason: tr!("{p} · inactif {d} · {o}", p = ports.join(" "), d = tree_idle_txt(&ks), o = origin),
                     ram: tree_ram(&ks),
                     count: ks.len(),
-                    safe: orphan && idle > 120.0,
+                    safe: orphan && tree_calme(&ks) > 120.0,
                     fix: Fix::KillTree,
                     rule: match &sig {
                         Some(s) => format!("{} | {s}", rp.name),
@@ -443,7 +445,6 @@ pub fn hunt(snap: &Snapshot, cx: &Context) -> Vec<Ghost> {
             if !tree_safe_from_protected(&ks) || tree_has_window(&ks) {
                 continue;
             }
-            let idle = tree_idle(&ks);
             let sig = signature(p);
             push(
                 Ghost {
@@ -458,7 +459,7 @@ pub fn hunt(snap: &Snapshot, cx: &Context) -> Vec<Ghost> {
                     ),
                     ram: tree_ram(&ks),
                     count: ks.len(),
-                    safe: idle > 120.0,
+                    safe: tree_calme(&ks) > 120.0,
                     fix: Fix::KillTree,
                     rule: match &sig {
                         Some(s) => format!("{} | {s}", p.name),
@@ -485,7 +486,7 @@ pub fn hunt(snap: &Snapshot, cx: &Context) -> Vec<Ghost> {
                         reason: format!("{} · {} · {}", tr!(desc), tr!("inactif {d}", d = idle_text(p)), tr!("se relance tout seul")),
                         ram: tree_ram(&ks),
                         count: ks.len(),
-                        safe: true,
+                        safe: tree_calme(&ks) > 300.0,
                         fix: Fix::KillTree,
                         rule: p.name.to_string(),
                         cmd: p.cmd.as_deref().map(str::to_string),
@@ -527,7 +528,8 @@ pub fn hunt(snap: &Snapshot, cx: &Context) -> Vec<Ghost> {
                     reason: format!("{} · {} · {}", tr!(desc), tr!("aucune fenêtre"), tr!("inactif {d}", d = tree_idle_txt(&ks))),
                     ram,
                     count: ks.len(),
-                    safe: safe && idle > 60.0,
+                    // rien à perdre ici : l'inactivité estimée suffit, sauf pour une appli endormie exprès
+                    safe: safe && idle > 60.0 && ks.iter().all(|k| by_key.get(k).is_none_or(|p| !p.suspended)),
                     fix: Fix::KillTree,
                     rule: p.name.to_string(),
                     cmd: None,
@@ -646,6 +648,9 @@ mod tests {
             idle_secs: 3600.0,
             age_secs: 7200.0,
             idle_min: false,
+            calme_secs: 3600.0,
+            io_ops: 0,
+            clients: false,
         }
     }
 
@@ -687,6 +692,26 @@ mod tests {
         let g = chasse(&snap(vec![n]));
         let s = g.iter().find(|g| g.kind == Kind::DevServer).expect("serveur oublié");
         assert!(s.safe, "orphelin + inactif = sûr");
+    }
+
+    /// Une inactivité estimée, un client connecté ou un processus endormi : jamais « sûr ».
+    #[test]
+    fn jamais_sur_sans_preuve() {
+        let sur = |f: &dyn Fn(&mut Proc)| {
+            let mut n = proc(200, None, "node.exe");
+            n.ports = port(5173);
+            f(&mut n);
+            chasse(&snap(vec![n])).iter().find(|g| g.kind == Kind::DevServer).expect("proposé quand même").safe
+        };
+        assert!(!sur(&|n| (n.idle_min, n.calme_secs) = (true, 2.0)), "estimé : ≈ 1 h, 2 s prouvées");
+        assert!(!sur(&|n| n.clients = true));
+        assert!(!sur(&|n| n.suspended = true));
+        let mut o = proc(210, None, "python.exe");
+        o.suspended = true;
+        assert!(!chasse(&snap(vec![o]))[0].safe, "orphelin endormi");
+        let mut d = proc(220, None, "vbcscompiler.exe");
+        d.calme_secs = 10.0;
+        assert!(!chasse(&snap(vec![d]))[0].safe, "démon dont le calme n'est pas prouvé");
     }
 
     #[test]

@@ -460,7 +460,7 @@ mod couper_tests {
             ws: 50 << 20,
             io_read: 0,
             io_write: 0,
-            io_other: 0,
+            io_ops: 0,
             threads: 4,
             handles: 10,
             session: sys::current_session(),

@@ -49,6 +49,13 @@ pub struct Proc {
     pub age_secs: f32,
     /// déjà là à l'ouverture de Vigie et jamais vu actif depuis : `idle_secs` est une estimation
     pub idle_min: bool,
+    /// secondes de calme **prouvées** : ni processeur ni entrée-sortie, observé par Vigie ou par le
+    /// relevé de la session précédente. La seule durée qui permette de dire « sûr ».
+    pub calme_secs: f32,
+    /// opérations d'entrée-sortie depuis le lancement (relevé d'inactivité)
+    pub io_ops: u64,
+    /// un client est connecté à l'un de ses ports en écoute
+    pub clients: bool,
 }
 
 #[derive(Clone, Default)]
@@ -108,7 +115,10 @@ pub enum Cmd {
 struct Prev {
     cpu_time: i64,
     io: u64,
+    ops: u64,
     last_active: Instant,
+    /// rien n'a bougé depuis (preuve, jamais une estimation)
+    calme: Instant,
     /// jamais vu actif depuis le début de l'observation
     never: bool,
 }
@@ -140,6 +150,7 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
     let mut background_cmd = false;
     let mut tick: u64 = 0;
     let mut ports: HashMap<u32, Arc<[Port]>> = HashMap::new();
+    let mut clients: std::collections::HashSet<u32> = Default::default();
     let empty_ports: Arc<[Port]> = Arc::from(Vec::new());
     let mut names: HashMap<String, Arc<str>> = HashMap::new();
     let mut last_pdh = crate::pdh::Sample::default();
@@ -163,7 +174,9 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
         let wins = sys::windows();
         let t_wins = t0.elapsed();
         if !background || tick % 3 == 0 {
-            ports = sys::ports().into_iter().map(|(k, v)| (k, Arc::from(v))).collect();
+            let (p, c) = sys::reseau(true);
+            ports = p.into_iter().map(|(k, v)| (k, Arc::from(v))).collect();
+            clients = c;
         }
         let t_ports = t0.elapsed();
         // En arrière-plan (fenêtre réduite) : pas de compteurs PDH (GPU, disque, réseau ≈ 2,6 ms),
@@ -188,15 +201,21 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
         let now_ft = filetime_now();
         for r in &raws {
             let key = Key { pid: r.pid, ctime: r.create_time };
-            let io = r.io_read + r.io_write + r.io_other;
-            let (cpu, disk, last_active, never) = match prev.get(&key) {
+            // lectures et écritures seulement : « autres » compte surtout le réseau et les tubes
+            let io = r.io_read + r.io_write;
+            let clients = clients.contains(&r.pid);
+            let (cpu, disk, last_active, calme, never) = match prev.get(&key) {
                 Some(p) => {
                     let dc = (r.cpu_time - p.cpu_time).max(0) as f64 / 1e7;
                     let cpu = (dc / dt / ncpu as f64 * 100.0) as f32;
                     let disk = io.saturating_sub(p.io) as f64 / dt;
                     // « actif » = au moins 1 % d'un cœur pendant la mesure
                     let active = dc / dt > 0.01 && r.pid != 0;
-                    if active { (cpu, disk, now, false) } else { (cpu, disk, p.last_active, p.never) }
+                    let bouge = r.io_ops != p.ops;
+                    // un serveur qui répond travaille, même si une requête coûte moins de 1 % d'un cœur
+                    let sert = clients || bouge && ports.get(&r.pid).is_some_and(|l| l.iter().any(|x| x.tcp));
+                    let calme = if active || bouge || clients { now } else { p.calme };
+                    if active || sert { (cpu, disk, now, calme, false) } else { (cpu, disk, p.last_active, calme, p.never) }
                 }
                 // déjà là à l'ouverture de Vigie : durée d'inactivité inconnue avant
                 // Si son CPU moyen sur toute sa vie est quasi nul, on estime qu'il dort depuis son lancement.
@@ -205,17 +224,21 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                     let avg = r.cpu_time as f64 / 1e7 / age;
                     let mut since = if avg < 0.003 { age.min(86_400.0) } else { 0.0 };
                     // relevé de la session précédente : même processus, même temps CPU
-                    // = inactif depuis au moins la fermeture de Vigie (minimum exact)
-                    if let Some((at, cpus)) = &releve {
-                        if cpus.get(&(r.pid, r.create_time)) == Some(&r.cpu_time) {
-                            since = since.max(crate::journal::now().saturating_sub(*at) as f64);
-                        }
+                    // = inactif depuis au moins la fermeture de Vigie
+                    let mut prouve = 0.0;
+                    if let Some((at, vus)) = &releve
+                        && let Some(vu) = vus.get(&(r.pid, r.create_time)).filter(|v| v.cpu == r.cpu_time)
+                    {
+                        let maintenant = crate::journal::now();
+                        since = since.max(maintenant.saturating_sub(*at) as f64);
+                        prouve = vu.calme_prouve(r.cpu_time, r.io_ops, maintenant).unwrap_or(0) as f64;
                     }
-                    (0.0, 0.0, now.checked_sub(Duration::from_secs_f64(since.min(age))).unwrap_or(now), true)
+                    let il_y_a = |s: f64| now.checked_sub(Duration::from_secs_f64(s.min(age))).unwrap_or(now);
+                    if clients { (0.0, 0.0, now, now, true) } else { (0.0, 0.0, il_y_a(since), il_y_a(prouve), true) }
                 }
-                None => (0.0, 0.0, now, false),
+                None => (0.0, 0.0, now, now, false),
             };
-            seen.insert(key, Prev { cpu_time: r.cpu_time, io, last_active, never });
+            seen.insert(key, Prev { cpu_time: r.cpu_time, io, ops: r.io_ops, last_active, calme, never });
             let c = cache.entry(key).or_insert_with(|| fetch_cached(r));
             let parent = ctime_of
                 .get(&r.ppid)
@@ -253,6 +276,9 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                 idle_secs: now.duration_since(last_active).as_secs_f32(),
                 age_secs: ((now_ft - r.create_time).max(0) as f64 / 1e7) as f32,
                 idle_min: never,
+                calme_secs: now.duration_since(calme).as_secs_f32(),
+                io_ops: r.io_ops,
+                clients,
             });
         }
         cache.retain(|k, _| seen.contains_key(k));

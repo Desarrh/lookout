@@ -100,8 +100,9 @@ pub struct Project {
 }
 
 impl Project {
+    /// Au moins un processus suspendu : « Réveiller » reste proposé même à moitié endormi.
     pub fn asleep(&self) -> bool {
-        self.suspended > 0 && self.suspended * 2 >= self.keys.len()
+        self.suspended > 0
     }
 }
 
@@ -179,7 +180,8 @@ pub fn projects(snap: &Snapshot, session: u32, root: &str, untouchable: &HashSet
         }
     }
     let mut v: Vec<Project> = map.into_values().collect();
-    v.sort_by(|a, b| b.ram.cmp(&a.ram));
+    // les endormis d'abord : ils n'ont presque plus de mémoire et disparaîtraient en bas de la liste
+    v.sort_by(|a, b| b.asleep().cmp(&a.asleep()).then(b.ram.cmp(&a.ram)).then(a.dir.cmp(&b.dir)));
     v
 }
 
@@ -500,6 +502,9 @@ mod famille_tests {
             idle_secs: 0.0,
             age_secs: 0.0,
             idle_min: false,
+            calme_secs: 0.0,
+            io_ops: 0,
+            clients: false,
         }
     }
 
@@ -514,6 +519,17 @@ mod famille_tests {
             parts: String::new(),
             fullscreen: false,
         };
+        // un seul processus endormi : en tête, et « Réveiller » proposé
+        let mut deux = Snapshot { procs: s.procs.clone(), totals: Totals::default(), cost_ms: 0.0, ncpu: 1, parts: String::new(), fullscreen: false };
+        let mut petit = p(30, None, false);
+        petit.cmd = Some(Arc::from(r"node C:\Dev\petit\main.js"));
+        petit.mem = 1;
+        let mut autre = petit.clone();
+        autre.key.pid = 31;
+        petit.suspended = true;
+        deux.procs.extend([petit, autre]);
+        let pr = projects(&deux, 1, r"C:\Dev", &HashSet::new());
+        assert_eq!((pr[0].name.as_str(), pr[0].asleep(), pr[0].keys.len()), ("petit", true, 2));
         let pr = projects(&s, 1, r"C:\Dev", &HashSet::new());
         let pids: Vec<u32> = pr.iter().flat_map(|x| x.keys.iter().map(|k| k.pid)).collect();
         assert!(!pids.contains(&11) && !pids.contains(&12) && !pids.contains(&10), "{pids:?}");

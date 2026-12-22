@@ -167,7 +167,7 @@ fn boutique(path: &str) -> Option<&'static str> {
 impl App {
     /// RAM des fantômes cochés (et leurs clés).
     fn coches(&self) -> (Vec<Key>, u64) {
-        let sel: Vec<&Ghost> = self.ghosts.iter().filter(|g| self.checked.get(&g.key).copied().unwrap_or(false)).collect();
+        let sel: Vec<&Ghost> = self.ghosts.iter().filter(|g| self.coche(g)).collect();
         (sel.iter().map(|g| g.key).collect(), sel.iter().map(|g| g.ram).sum())
     }
 
@@ -301,7 +301,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt("chasse").auto_shrink([false, false]).show(&mut lu, |ui| {
             let (zone, _) = ui.allocate_exact_size(vec2(liste.width(), hauteur), Sense::hover());
             let mut y = zone.top() + 3.0;
-            let mut basculer: Option<Key> = None;
+            let mut basculer: Option<(Key, bool)> = None;
             for (gi, (kind, items)) in groupes.iter().enumerate() {
                 if gi > 0 {
                     y += 6.0 * k;
@@ -313,7 +313,7 @@ impl App {
                 for g in items {
                     let rr = Rect::from_min_max(pos2(m.left() + 8.0, y), pos2(m.right() - 8.0, y + 42.0 * k));
                     if ui.is_rect_visible(rr) {
-                        let on = self.checked.get(&g.key).copied().unwrap_or(false);
+                        let on = self.coche(g);
                         let resp = ui.interact(rr, ui.id().with(("fantome", g.key)), Sense::click());
                         let survol = ui.rect_contains_pointer(rr) && ui.clip_rect().contains(rr.center());
                         anim::fond(ui, rr, &resp, false, p.hover_bg, p.sel_bg, cr(6.0));
@@ -361,15 +361,14 @@ impl App {
                             }
                         });
                         if resp.clicked() && !sur_lien {
-                            basculer = Some(g.key);
+                            basculer = Some((g.key, !on));
                         }
                     }
                     y += 42.0 * k;
                 }
             }
-            if let Some(k) = basculer {
-                let on = self.checked.get(&k).copied().unwrap_or(false);
-                self.checked.insert(k, !on);
+            if let Some((k, on)) = basculer {
+                self.checked.insert(k, on);
             }
         });
 
@@ -397,7 +396,7 @@ impl App {
             milieu.label(egui::RichText::new(tr!("{a} / {b}", a = sel.len(), b = self.ghosts.len())).size(12.0).color(p.muted));
         }
         if !self.ghosts.is_empty() {
-            let tous = self.ghosts.iter().all(|g| self.checked.get(&g.key).copied().unwrap_or(false));
+            let tous = self.ghosts.iter().all(|g| self.coche(g));
             let t = galley(ui, if tous { tr!("Tout décocher") } else { tr!("Tout cocher") }, f(12.0), p.text);
             let rt = Rect::from_min_size(pos2(x1 - t.size().x, bt.center().y - t.size().y / 2.0), t.size());
             let r = ui.interact(rt.expand(3.0), ui.id().with("tout"), Sense::click());

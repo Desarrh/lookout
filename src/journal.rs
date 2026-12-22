@@ -49,16 +49,34 @@ pub fn load(days: u64) -> Vec<Rec> {
     all.into_iter().filter(|r| n.saturating_sub(r.t) < days * 86_400).collect()
 }
 
-/// Relevé d'inactivité : temps CPU de chaque processus au moment de l'enregistrement
-/// (fermeture de Vigie, et toutes les 5 min en cas de plantage). Au lancement suivant, un
-/// processus au même temps CPU est inactif depuis au moins ce moment-là. Rien ne tourne
-/// pendant que Vigie est fermée.
+/// Relevé d'inactivité : temps CPU et entrées-sorties de chaque processus au moment de l'enregistrement
+/// (fermeture de Vigie, toutes les 5 min en cas de plantage, fin de `--avant-jeu`). Au lancement
+/// suivant, un processus dont rien n'a bougé est inactif depuis au moins ce moment-là : c'est la
+/// seule preuve d'inactivité d'avant l'ouverture. Rien ne tourne pendant que Vigie est fermée.
 #[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Releve {
     /// secondes Unix de l'enregistrement
     pub t: u64,
-    /// (pid, date de création, temps CPU)
+    /// (pid, date de création, temps CPU) : seul champ lu par les versions jusqu'à 0.10.0
     pub p: Vec<(u32, i64, i64)>,
+    /// même ordre que `p` : (opérations d'entrée-sortie, calme prouvé depuis, en secondes Unix)
+    pub c: Vec<(u64, u64)>,
+}
+
+/// Dernier état connu d'un processus, d'après le relevé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vu {
+    pub cpu: i64,
+    /// (opérations d'entrée-sortie, calme depuis) ; absent des relevés d'avant 0.10.1
+    pub calme: Option<(u64, u64)>,
+}
+
+impl Vu {
+    /// Rien n'a bougé depuis le relevé : secondes de calme prouvées.
+    pub fn calme_prouve(&self, cpu: i64, ops: u64, maintenant: u64) -> Option<u64> {
+        self.calme.filter(|(o, _)| *o == ops && self.cpu == cpu).map(|(_, depuis)| maintenant.saturating_sub(depuis))
+    }
 }
 
 impl Releve {
@@ -67,16 +85,22 @@ impl Releve {
     }
     pub fn save(procs: &[crate::sampler::Proc]) {
         let Some(p) = Self::path() else { return };
-        let r = Releve { t: now(), p: procs.iter().filter(|x| x.key.pid > 4).map(|x| (x.key.pid, x.key.ctime, x.cpu_time)).collect() };
+        let t = now();
+        let mut r = Releve { t, ..Default::default() };
+        for x in procs.iter().filter(|x| x.key.pid > 4) {
+            r.p.push((x.key.pid, x.key.ctime, x.cpu_time));
+            r.c.push((x.io_ops, t.saturating_sub(x.calme_secs as u64)));
+        }
         let _ = std::fs::create_dir_all(p.parent().unwrap());
         if let Ok(b) = serde_json::to_vec(&r) {
-            let _ = std::fs::write(p, b);
+            let _ = socle::paths::write_atomic(&p, &b);
         }
     }
-    /// (instant de l'enregistrement, (pid, ctime) → temps CPU)
-    pub fn load() -> Option<(u64, std::collections::HashMap<(u32, i64), i64>)> {
+    /// (instant de l'enregistrement, (pid, ctime) → dernier état)
+    pub fn load() -> Option<(u64, std::collections::HashMap<(u32, i64), Vu>)> {
         let r: Releve = serde_json::from_slice(&std::fs::read(Self::path()?).ok()?).ok()?;
-        Some((r.t, r.p.into_iter().map(|(pid, ct, cpu)| ((pid, ct), cpu)).collect()))
+        let calme = r.c.len() == r.p.len();
+        Some((r.t, r.p.into_iter().enumerate().map(|(i, (pid, ct, cpu))| ((pid, ct), Vu { cpu, calme: calme.then(|| r.c[i]) })).collect()))
     }
 }
 
