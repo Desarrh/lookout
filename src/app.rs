@@ -481,7 +481,13 @@ pub struct App {
     pub game_freed: u64,
     pub startup: Option<Vec<crate::startup::Entry>>,
     pub docker: crate::docker::Shared,
-    docker_running: Arc<std::sync::atomic::AtomicBool>,
+    docker_tx: std::sync::mpsc::Sender<bool>,
+    docker_on: bool,
+    /// projet de chaque processus, déjà calculé
+    projets_lus: crate::qol::Memoire,
+    /// l'utilisateur est dans une autre fenêtre
+    discret: bool,
+    udp: bool,
     pub journal: Vec<crate::journal::Rec>,
     /// V4 : les 5 coupables de chaque mesure de l'historique
     pub blackbox: VecDeque<crate::qol::Moment>,
@@ -555,9 +561,8 @@ impl App {
         let waker: Waker = Arc::new(std::sync::OnceLock::new());
         let w2 = waker.clone();
         let (job_tx, job_rx) = std::sync::mpsc::channel();
-        let docker_running = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let c4 = ctx.clone();
-        let docker = crate::docker::spawn(docker_running.clone(), move || c4.request_repaint());
+        let (docker, docker_tx) = crate::docker::spawn(move || c4.request_repaint());
         let out = move |snap| {
             let _ = tx.send(snap);
             // fenêtre réduite : egui ne relaie plus les demandes de dessin, la boucle est réveillée directement
@@ -661,7 +666,11 @@ impl App {
             game_freed: 0,
             startup: None,
             docker,
-            docker_running,
+            docker_tx,
+            docker_on: false,
+            projets_lus: Default::default(),
+            discret: false,
+            udp: false,
             journal: if crate::demo::enabled() { crate::demo::journal() } else { crate::journal::load(30) },
             blackbox: VecDeque::new(),
             bb_pin: None,
@@ -723,6 +732,14 @@ impl App {
         if b != self.minimized {
             self.minimized = b;
             let _ = self.cmd.send(Cmd::Background(b));
+        }
+    }
+
+    /// L'utilisateur est-il dans une autre fenêtre ?
+    pub fn set_discret(&mut self, b: bool) {
+        if b != self.discret {
+            self.discret = b;
+            let _ = self.cmd.send(Cmd::Discret(b));
         }
     }
 
@@ -793,10 +810,24 @@ impl App {
         if !self.headless && !self.minimized {
             self.suivre_origines();
         }
+        let udp = self.s.details && self.cursor.is_some() && self.s.view == View::Procs;
+        if udp != self.udp {
+            self.udp = udp;
+            let _ = self.cmd.send(Cmd::Udp(udp));
+        }
     }
 
     fn on_snapshot(&mut self, snap: Arc<Snapshot>) {
         self.fullscreen = snap.fullscreen;
+        if snap.partiel {
+            // ni chemins ni commandes : la liste s'affiche, rien d'autre n'est calculé
+            if !self.headless {
+                self.by_key = snap.procs.iter().enumerate().map(|(i, p)| (p.key, i)).collect();
+                self.snap = Some(snap);
+                self.rows_dirty = true;
+            }
+            return;
+        }
         let snap = if self.headless {
             // deux mesures seulement : au mieux une estimation (≈). « Sûr » vient du relevé (`calme_secs`).
             let procs = snap.procs.iter().cloned().map(|mut p| {
@@ -806,7 +837,7 @@ impl App {
                 }
                 p
             });
-            Arc::new(Snapshot { procs: procs.collect(), totals: snap.totals.clone(), cost_ms: snap.cost_ms, ncpu: snap.ncpu, parts: snap.parts.clone(), fullscreen: snap.fullscreen })
+            Arc::new(Snapshot { partiel: false, procs: procs.collect(), totals: snap.totals.clone(), cost_ms: snap.cost_ms, ncpu: snap.ncpu, parts: snap.parts.clone(), fullscreen: snap.fullscreen })
         } else {
             snap
         };
@@ -846,7 +877,10 @@ impl App {
             self.cursor = None;
         }
         let docker_on = snap.procs.iter().any(|p| p.name.eq_ignore_ascii_case("com.docker.backend.exe"));
-        self.docker_running.store(docker_on, std::sync::atomic::Ordering::Relaxed);
+        if docker_on != self.docker_on {
+            self.docker_on = docker_on;
+            let _ = self.docker_tx.send(docker_on);
+        }
         let containers = if docker_on { self.docker.lock().map(|d| d.containers.clone()).unwrap_or_default() } else { Vec::new() };
         let cx = hunter::Context { session: self.session, self_pid: self.self_pid, whitelist: &self.s.whitelist, docker: &containers };
         self.ghosts = hunter::hunt(&snap, &cx);
@@ -894,7 +928,7 @@ impl App {
         }
         crate::qol::push_moment(&mut self.blackbox, crate::qol::moment(&snap, quand), HIST);
         let untouchable = crate::qol::self_and_ancestors(&snap, self.self_pid);
-        self.projects = crate::qol::projects(&snap, self.session, &self.s.dev_root, &untouchable);
+        self.projects = crate::qol::projects(&snap, self.session, &self.s.dev_root, &untouchable, &mut self.projets_lus);
         if !self.headless {
             self.surveiller(&snap, &untouchable);
             self.appliquer_eco(&snap, &untouchable);
@@ -902,7 +936,9 @@ impl App {
         let icons = &self.icons;
         let desc = |path: &str| icons.get(path).and_then(|e| e.desc.clone()).filter(|d| !d.is_empty());
         let (change, jeux) = crate::qol::track_games(&snap, &mut self.s.game_peaks, desc);
-        if change && self.peaks_saved.elapsed() > Duration::from_secs(30) && !self.headless {
+        // aussi à la fin d'une partie : « vu à » n'est tenu qu'en mémoire pendant qu'on joue
+        let finie = self.jeux.iter().any(|j| !jeux.contains(j));
+        if (finie || change && self.peaks_saved.elapsed() > Duration::from_secs(30)) && !self.headless {
             self.s.save();
             self.peaks_saved = std::time::Instant::now();
         }
@@ -1335,14 +1371,12 @@ impl App {
                 }
             }
             Action::KillNow(keys, tree) => {
-                let (ok, errs, freed) = self.kill_keys(&keys, tree);
-                if errs.is_empty() {
-                    self.toast(tr!("{n} processus terminé(s) · {s} libérés|{n} processus terminé(s) · {s} libérés", n = ok, s = human_bytes(freed)), false);
-                } else {
-                    self.toast(tr!("{n} terminé(s), {f} échec(s) : {e}|{n} terminé(s), {f} échec(s) : {e}", n = ok, f = errs.len(), e = errs[0]), true);
-                }
+                let names: Vec<String> = keys.iter().filter_map(|k| self.proc(*k)).map(|p| p.name.to_string()).collect();
+                let nom = if names.len() == 1 { names[0].clone() } else { format!("{} processus", names.len()) };
+                let (cibles, refus) = self.a_terminer(&keys, tree);
+                let serveurs = self.serveurs_de(&keys, tree);
                 self.selected.clear();
-                self.sample_now();
+                self.spawn_job(crate::travail::Travail::Terminer { cibles, refus, nom, serveurs });
             }
             Action::Close(keys) => {
                 let (mut n, mut err) = (0, None);
@@ -1376,22 +1410,7 @@ impl App {
                     }
                 }
             }
-            Action::SuspendNow(keys, on) => {
-                let mut err = None;
-                // déjà dans l'état demandé : on saute (les suspensions s'empileraient)
-                let now = sys::suspended_now();
-                let keys: Vec<Key> = keys.into_iter().filter(|k| now.contains(&(k.pid, k.ctime)) != on).collect();
-                for k in &keys {
-                    if let Err(e) = sys::suspend(k.pid, k.ctime, on) {
-                        err = Some(e);
-                    }
-                }
-                match err {
-                    Some(e) => self.toast(e, true),
-                    None => self.toast(if on { tr!("Suspendu (Espace pour reprendre)") } else { tr!("Repris") }, false),
-                }
-                self.sample_now();
-            }
+            Action::SuspendNow(keys, on) => self.spawn_job(crate::travail::Travail::Suspendre(keys, on)),
             Action::Priority(keys, p) => {
                 let mut err = None;
                 for k in &keys {
@@ -1506,13 +1525,8 @@ impl App {
             Action::SampleNow => self.sample_now(),
             Action::SetView(v) => self.s.view = v,
             Action::Trim(keys) => {
-                let (n, freed, errs) = self.trim_keys(&keys);
-                if errs.is_empty() || n > 0 {
-                    self.toast(tr!("{n} processus en veille · {s} libérés|{n} processus en veille · {s} libérés", n = n, s = human_bytes(freed)), false);
-                } else {
-                    self.toast(errs[0].clone(), true);
-                }
-                self.sample_now();
+                let cibles = keys.iter().filter_map(|k| self.proc(*k)).map(|p| crate::travail::Cible { key: p.key, name: p.name.to_string(), mem: p.mem }).collect();
+                self.spawn_job(crate::travail::Travail::Veille(cibles));
             }
             Action::KillPort(port) => {
                 let keys: Vec<Key> = self.snap.as_ref().map(|s| s.procs.iter().filter(|p| p.ports.iter().any(|x| x.tcp && x.port == port)).map(|p| p.key).collect()).unwrap_or_default();
@@ -1523,33 +1537,19 @@ impl App {
                 }
             }
             Action::SleepProject(dir) => {
-                let Some((name, n, freed, errs)) = self.endormir_projet(&dir) else { return };
-                if n > 0 {
-                    self.toast(tr!("Projet « {x} » endormi : {n} processus suspendus, {s} libérés|Projet « {x} » endormi : {n} processus suspendus, {s} libérés", x = name, n = n, s = human_bytes(freed)), false);
-                } else {
-                    self.toast(errs.first().cloned().unwrap_or_else(|| tr!("rien à endormir").into()), true);
-                }
-                self.sample_now();
+                let Some(pr) = self.projet(&dir) else { return };
+                self.spawn_job(crate::travail::Travail::Sieste(pr.name, pr.keys, true));
             }
             Action::WakeProject(dir) => {
-                let Some((name, n)) = self.reveiller_projet(&dir) else { return };
-                self.toast(tr!("Projet « {x} » réveillé : {n} processus|Projet « {x} » réveillé : {n} processus", x = name, n = n), false);
-                self.sample_now();
+                let Some(pr) = self.projet(&dir) else { return };
+                self.spawn_job(crate::travail::Travail::Sieste(pr.name, pr.keys, false));
             }
             Action::StartupToggle(i, on) => {
-                if let Some(e) = self.startup.as_ref().and_then(|v| v.get(i)).filter(|e| e.source.needs_admin() && !self.elevated).cloned() {
+                if let Some(e) = self.startup.as_ref().and_then(|v| v.get(i)).cloned() {
                     self.spawn_job(crate::travail::Travail::Demarrage(e, on));
-                } else if let Some(e) = self.startup.as_ref().and_then(|v| v.get(i)).cloned() {
-                    match crate::startup::set_enabled(&e, on) {
-                        Ok(()) => {
-                            self.toast(if on { tr!("« {x} » activé au démarrage", x = e.name) } else { tr!("« {x} » désactivé au démarrage", x = e.name) }, false);
-                            self.startup = Some(crate::startup::list());
-                        }
-                        Err(err) => self.toast(err, true),
-                    }
                 }
             }
-            Action::StartupRefresh => self.startup = Some(crate::startup::list()),
+            Action::StartupRefresh => self.spawn_job(crate::travail::Travail::ListeDemarrage),
             Action::WebSearch(name) => {
                 let q: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '+' }).collect();
                 let _ = std::process::Command::new("explorer.exe").arg(format!("https://www.google.com/search?q={q}+{}+windows", tr!("processus"))).spawn();
@@ -1560,60 +1560,20 @@ impl App {
     /// Endort un projet (processus suspendus, RAM libérée). Sert l'interface et `--pause-projet`.
     /// Renvoie (nom, processus suspendus, octets libérés, erreurs), ou `None` si le projet n'est pas en cours.
     pub fn endormir_projet(&mut self, dir: &str) -> Option<(String, usize, u64, Vec<String>)> {
-        let pr = self.projects.iter().find(|p| crate::qol::meme_dossier(&p.dir, dir)).cloned()?;
-        let (mut n, mut freed, mut errs) = (0, 0u64, Vec::new());
-        let now = sys::suspended_now();
-        for k in &pr.keys {
-            // déjà endormi : on ne suspend pas une 2e fois
-            if now.contains(&(k.pid, k.ctime)) {
-                continue;
-            }
-            match sys::suspend(k.pid, k.ctime, true) {
-                Ok(()) => {
-                    n += 1;
-                    freed += sys::trim(k.pid, k.ctime).unwrap_or(0);
-                }
-                Err(e) => errs.push(e),
-            }
-        }
-        if n > 0 {
-            self.log(vec![crate::journal::Rec { t: crate::journal::now(), what: "sieste".into(), name: pr.name.clone(), bytes: freed, relance: None }]);
-        }
+        let pr = self.projet(dir)?;
+        let (n, freed, errs, journal) = crate::travail::sieste(&pr.name, &pr.keys);
+        self.log(journal);
         Some((pr.name, n, freed, errs))
+    }
+
+    fn projet(&self, dir: &str) -> Option<crate::qol::Project> {
+        self.projects.iter().find(|p| crate::qol::meme_dossier(&p.dir, dir)).cloned()
     }
 
     /// Réveille un projet (reprise puis préchargement). Renvoie (nom, processus repris).
     pub fn reveiller_projet(&mut self, dir: &str) -> Option<(String, usize)> {
-        let pr = self.projects.iter().find(|p| crate::qol::meme_dossier(&p.dir, dir)).cloned()?;
-        let mut n = 0;
-        let now = sys::suspended_now();
-        for k in &pr.keys {
-            // seulement ceux qui sont suspendus (état réel, pas la dernière mesure)
-            if !now.contains(&(k.pid, k.ctime)) {
-                continue;
-            }
-            if sys::suspend(k.pid, k.ctime, false).is_ok() {
-                n += 1;
-                let _ = sys::prefetch(k.pid, k.ctime);
-            }
-        }
-        Some((pr.name, n))
-    }
-
-    fn kill_keys(&mut self, keys: &[Key], tree: bool) -> (usize, Vec<String>, u64) {
-        let names: Vec<String> = keys.iter().filter_map(|k| self.proc(*k)).map(|p| p.name.to_string()).collect();
-        let mut serveurs = self.serveurs_de(keys, tree);
-        let r = self.kill_keys_quiet(keys, tree);
-        if r.0 > 0 {
-            let name = if names.len() == 1 { names[0].clone() } else { format!("{} processus", names.len()) };
-            let t = crate::journal::now();
-            // une ligne pour l'action ; s'il y a plusieurs serveurs, une ligne de plus pour chacun des autres
-            let relance = serveurs.pop().map(|(_, x)| x);
-            let mut recs: Vec<_> = serveurs.into_iter().map(|(n, x)| crate::journal::Rec { t, what: "tué".into(), name: n, bytes: 0, relance: Some(x) }).collect();
-            recs.push(crate::journal::Rec { t, what: "tué".into(), name, bytes: r.2, relance });
-            self.log(recs);
-        }
-        r
+        let pr = self.projet(dir)?;
+        Some((pr.name, crate::travail::reveil(&pr.keys)))
     }
 
     /// Serveurs de dev qui vont mourir avec ces processus, avec de quoi les relancer (nom, commande).
@@ -1631,55 +1591,26 @@ impl App {
             .collect()
     }
 
-    fn kill_keys_quiet(&mut self, keys: &[Key], tree: bool) -> (usize, Vec<String>, u64) {
-        let Some(snap) = self.snap.clone() else { return (0, vec![], 0) };
-        let mut order: Vec<Key> = Vec::new();
-        for &k in keys {
-            if tree {
-                order.extend(hunter::kill_order(&snap.procs, k));
-            } else {
-                order.push(k);
-            }
-        }
+    /// Processus à terminer, enfants d'abord, sans Lookout ; et les refus (processus vitaux).
+    fn a_terminer(&self, keys: &[Key], tree: bool) -> (Vec<crate::travail::Cible>, Vec<String>) {
+        let Some(snap) = &self.snap else { return Default::default() };
+        let mut order: Vec<Key> = if tree { keys.iter().flat_map(|k| hunter::kill_order(&snap.procs, *k)).collect() } else { keys.to_vec() };
         let mut seen = HashSet::new();
         order.retain(|k| seen.insert(*k));
-        let (mut ok, mut errs, mut freed) = (0, Vec::new(), 0u64);
-        for k in order {
-            let Some(p) = self.proc(k) else { continue };
-            if vital(&p.name.to_ascii_lowercase()) || k.pid <= 4 {
-                errs.push(tr!("{x} est vital pour Windows", x = p.name));
-                continue;
-            }
-            if k.pid == self.self_pid {
-                continue;
-            }
-            let mem = p.mem;
-            match sys::kill(k.pid, k.ctime) {
-                Ok(()) => {
-                    ok += 1;
-                    freed += mem;
-                }
-                Err(e) => errs.push(tr!("{a} : {b}", a = p.name, b = e)),
+        let (mut cibles, mut refus) = (Vec::new(), Vec::new());
+        for p in order.into_iter().filter_map(|k| self.proc(k)).filter(|p| p.key.pid != self.self_pid) {
+            if p.key.pid <= 4 || vital(&p.name.to_ascii_lowercase()) {
+                refus.push(tr!("{x} est vital pour Windows", x = p.name));
+            } else {
+                cibles.push(crate::travail::Cible { key: p.key, name: p.name.to_string(), mem: p.mem });
             }
         }
-        (ok, errs, freed)
+        (cibles, refus)
     }
 
     /// Cibles d'un arbre (enfants d'abord), sans les processus vitaux ni Vigie.
     fn cibles(&self, roots: &[Key]) -> Vec<crate::travail::Cible> {
-        let Some(snap) = &self.snap else { return Vec::new() };
-        let mut order: Vec<Key> = Vec::new();
-        for &r in roots {
-            order.extend(hunter::kill_order(&snap.procs, r));
-        }
-        let mut seen = HashSet::new();
-        order.retain(|k| seen.insert(*k));
-        order
-            .into_iter()
-            .filter_map(|k| self.proc(k))
-            .filter(|p| p.key.pid > 4 && p.key.pid != self.self_pid && !vital(&p.name.to_ascii_lowercase()))
-            .map(|p| crate::travail::Cible { key: p.key, name: p.name.to_string(), mem: p.mem })
-            .collect()
+        self.a_terminer(roots, true).0
     }
 
     /// Plan de chasse (exécuté sur un thread par `travail`).
@@ -1735,15 +1666,21 @@ impl App {
         if f.fin {
             self.game_active = false;
         }
-        if f.demarrage {
-            self.startup = Some(crate::startup::list());
+        if let Some(l) = f.demarrage {
+            if let Some(s) = &self.snap {
+                self.startup_ram = crate::startup::ram_table(&l, &s.procs);
+            }
+            self.startup = Some(l);
         }
         if f.gestionnaire {
             self.taskmgr = sys::taskmgr_replaced();
             self.taskmgr_stale = sys::passerelle_a_poser();
         }
-        self.toast(f.message, f.erreur);
-        self.sample_now();
+        // simple lecture : rien à dire, rien à remesurer
+        if !f.message.is_empty() {
+            self.toast(f.message, f.erreur);
+            self.sample_now();
+        }
     }
 
     /// Mode sans fenêtre : attend la fin des travaux lancés.
@@ -1766,13 +1703,6 @@ impl App {
     }
 
     /// Vide la RAM des processus sans les fermer.
-    pub fn trim_keys(&mut self, keys: &[Key]) -> (usize, u64, Vec<String>) {
-        let cibles: Vec<crate::travail::Cible> = keys.iter().filter_map(|k| self.proc(*k)).map(|p| crate::travail::Cible { key: p.key, name: p.name.to_string(), mem: p.mem }).collect();
-        let (n, freed, recs) = crate::travail::endormir(&cibles);
-        self.log(recs);
-        let errs = if n == 0 && !cibles.is_empty() { vec![tr!("accès refusé (processus protégé ?)").to_string()] } else { Vec::new() };
-        (n, freed, errs)
-    }
 
     /// Processus qu'on a le droit de figer : mêmes refus que le chasseur (Windows, l'Explorateur, les
     /// agents IA, Lookout et ceux qui l'ont lancé…).
@@ -1927,7 +1857,7 @@ mod tests {
     }
 
     fn instantane(procs: Vec<Proc>) -> Arc<Snapshot> {
-        Arc::new(Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false })
+        Arc::new(Snapshot { partiel: false, procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false })
     }
 
     /// Un serveur qui répond toutes les 5 s n'est pas « sûr », ni en fenêtre ni avec `--avant-jeu`.
@@ -2011,8 +1941,8 @@ mod tests {
         let k: Vec<Key> = procs.iter().map(|p| p.key).collect();
         app.on_snapshot(instantane(procs));
         assert_eq!(app.cibles(&k).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["outil.exe"]);
-        let (n, errs, _) = app.kill_keys_quiet(&k[..3], false);
-        assert_eq!((n, errs.len()), (0, 3));
+        let (cibles, refus) = app.a_terminer(&k[..3], false);
+        assert_eq!((cibles.len(), refus.len()), (0, 3));
     }
 
     /// Avant de jouer : ni le jeu, ni un agent IA, ni ce qu'ils ont lancé ne sont vidés de leur mémoire.
@@ -2050,7 +1980,7 @@ mod tests {
             x.window = fen.then(|| Arc::from("f"));
             x
         };
-        let snap = |procs| Arc::new(Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false });
+        let snap = |procs| Arc::new(Snapshot { partiel: false, procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false });
         let procs = vec![p(4, "nav.exe", 300, false), p(8, "nav.exe", 100, true), p(12, "seul.exe", 350, false), p(16, "nav.exe", 50, false)];
         app.on_snapshot(snap(procs.clone()));
         app.rebuild_rows();
@@ -2082,7 +2012,7 @@ mod tests {
             x
         };
         let procs = vec![p(4, None), p(8, Some(4)), p(12, Some(8)), p(16, None)];
-        app.on_snapshot(Arc::new(Snapshot { procs: procs.clone(), totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));
+        app.on_snapshot(Arc::new(Snapshot { partiel: false, procs: procs.clone(), totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));
         app.rebuild_rows();
         assert!(app.rows.len() == 4 && !app.tout_replie());
         app.cursor = Some(procs[2].key);
@@ -2127,7 +2057,7 @@ mod tests {
         let r = sys::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == c.id()).unwrap();
         let mut p = crate::demo::proc_vide(r.pid, &r.name);
         p.key.ctime = r.create_time;
-        let s = Snapshot { procs: vec![p.clone()], totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false };
+        let s = Snapshot { partiel: false, procs: vec![p.clone()], totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false };
         app.appliquer_eco(&s, &HashSet::new());
         assert!(sys::eco_actif(c.id()) && app.eco.contains(&p.key));
         app.by_key = [(p.key, 0)].into_iter().collect();
@@ -2176,7 +2106,7 @@ mod tests {
                 clients: false,
             })
             .collect();
-        app.on_snapshot(Arc::new(Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));
+        app.on_snapshot(Arc::new(Snapshot { partiel: false, procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));
         for q in ["n", "no", "nod", "node", ":51"] {
             app.filter = q.into();
             // le meilleur de cinq : un PC occupé ailleurs ne doit pas faire échouer le test

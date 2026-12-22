@@ -132,26 +132,35 @@ pub fn project_of(text: &str, root: &str) -> Option<(String, String)> {
     (!name.is_empty() && !name.starts_with('.')).then(|| (name.clone(), format!("{}\\{name}", root.trim_end_matches('\\'))))
 }
 
+/// Projet de chaque processus (nom, dossier), lu une fois : ni son chemin ni sa commande ne changent.
+pub type Memoire = HashMap<Key, Option<(String, String)>>;
+
 /// Projets en cours : processus de la session dont l'exe ou la ligne de commande est sous `root`.
 /// Exclus : processus avec une fenêtre visible (l'éditeur, le jeu…), protégés, agents IA, Vigie et ses ancêtres.
-pub fn projects(snap: &Snapshot, session: u32, root: &str, untouchable: &HashSet<Key>) -> Vec<Project> {
+pub fn projects(snap: &Snapshot, session: u32, root: &str, untouchable: &HashSet<Key>, memoire: &mut Memoire) -> Vec<Project> {
     let mut map: HashMap<String, Project> = HashMap::new();
     // même règle que le chasseur : jamais un arbre qui a une fenêtre visible. Exclus : le processus
     // s'il a une fenêtre ou si un descendant en a une, et aussi s'il descend d'un processus fenêtré
     // du même projet (suspendre l'enfant d'une app ouverte la figerait).
     let fenetres = arbres_fenetres(snap);
     let by: HashMap<Key, &Proc> = snap.procs.iter().map(|p| (p.key, p)).collect();
-    let projet_de = |p: &Proc| p.path.as_deref().and_then(|x| project_of(x, root)).or_else(|| project_of(p.cmd.as_deref().unwrap_or(""), root)).map(|(n, _)| n.to_lowercase());
+    memoire.retain(|k, _| by.contains_key(k));
+    for p in &snap.procs {
+        memoire.entry(p.key).or_insert_with(|| p.path.as_deref().and_then(|x| project_of(x, root)).or_else(|| project_of(p.cmd.as_deref().unwrap_or(""), root)));
+    }
+    let projet_de = |k: Key| memoire.get(&k).and_then(|x| x.as_ref());
+    let meme = |a: Option<&(String, String)>, b: Option<&(String, String)>| a.zip(b).is_some_and(|(a, b)| a.0.eq_ignore_ascii_case(&b.0));
     for p in &snap.procs {
         if p.session != session || p.key.pid <= 4 || fenetres.contains(&p.key) || untouchable.contains(&p.key) {
             continue;
         }
-        let mien = projet_de(p);
+        let mien = projet_de(p.key);
+        let Some((name, dir)) = mien else { continue };
         let mut cur = p.parent;
         let mut parent_fenetre = false;
         while let Some(k) = cur {
             let Some(q) = by.get(&k) else { break };
-            if mien.is_none() || projet_de(q) != mien {
+            if !meme(projet_de(k), mien) {
                 break;
             }
             if q.window.is_some() {
@@ -171,8 +180,7 @@ pub fn projects(snap: &Snapshot, session: u32, root: &str, untouchable: &HashSet
         if crate::hunter::is_ai_cmd(cmd) {
             continue;
         }
-        let Some((name, dir)) = p.path.as_deref().and_then(|x| project_of(x, root)).or_else(|| project_of(cmd, root)) else { continue };
-        let e = map.entry(name.to_lowercase()).or_insert_with(|| Project { name, dir, keys: Vec::new(), ram: 0, suspended: 0 });
+        let e = map.entry(name.to_lowercase()).or_insert_with(|| Project { name: name.clone(), dir: dir.clone(), keys: Vec::new(), ram: 0, suspended: 0 });
         e.keys.push(p.key);
         e.ram += p.mem;
         if p.suspended {
@@ -321,10 +329,8 @@ pub fn track_games(snap: &Snapshot, peaks: &mut HashMap<String, GamePeak>, desc:
             e.vram = vram;
             changed = true;
         }
-        if now.saturating_sub(e.seen) > 60 {
-            e.seen = now;
-            changed = true;
-        }
+        // tenu en mémoire ; enregistré à la fin de la partie (voir `App::on_snapshot`)
+        e.seen = now;
     }
     (changed, en_cours)
 }
@@ -379,7 +385,7 @@ mod tests {
     fn nom_du_jeu_appris_apres_coup() {
         let mut p = crate::demo::proc_vide(8, "starfall.exe");
         p.path = Some(std::sync::Arc::from(r"D:\Games\Starfall\starfall.exe"));
-        let s = Snapshot { procs: vec![p], totals: Default::default(), cost_ms: 0.0, ncpu: 1, parts: String::new(), fullscreen: false };
+        let s = Snapshot { partiel: false, procs: vec![p], totals: Default::default(), cost_ms: 0.0, ncpu: 1, parts: String::new(), fullscreen: false };
         let mut m = HashMap::new();
         assert_eq!(track_games(&s, &mut m, |_| None).1.len(), 1);
         assert_eq!(m["starfall.exe"].name, "starfall");
@@ -440,9 +446,11 @@ mod sieste_tests {
         let suspended = |pid: u32| crate::sys::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == pid).map(|r| r.suspended).unwrap_or(false);
         app.actions.push(Action::SleepProject(dir.clone()));
         app.apply_actions();
+        app.wait_jobs(std::time::Duration::from_secs(10));
         assert!(suspended(pid), "node devrait être suspendu — {:?}", app.last_toast());
         app.actions.push(Action::WakeProject(dir));
         app.apply_actions();
+        app.wait_jobs(std::time::Duration::from_secs(10));
         assert!(!suspended(pid), "node devrait être réveillé");
         let _ = child.kill();
         let _ = child.wait();
@@ -534,6 +542,7 @@ mod famille_tests {
     #[test]
     fn sieste_respecte_les_fenetres_de_la_famille() {
         let s = Snapshot {
+            partiel: false,
             procs: vec![p(10, None, true), p(11, Some(10), false), p(12, Some(11), false), p(20, None, false), p(21, Some(20), false)],
             totals: Totals::default(),
             cost_ms: 0.0,
@@ -542,7 +551,7 @@ mod famille_tests {
             fullscreen: false,
         };
         // un seul processus endormi : en tête, et « Réveiller » proposé
-        let mut deux = Snapshot { procs: s.procs.clone(), totals: Totals::default(), cost_ms: 0.0, ncpu: 1, parts: String::new(), fullscreen: false };
+        let mut deux = Snapshot { partiel: false, procs: s.procs.clone(), totals: Totals::default(), cost_ms: 0.0, ncpu: 1, parts: String::new(), fullscreen: false };
         let mut petit = p(30, None, false);
         petit.cmd = Some(Arc::from(r"node C:\Dev\petit\main.js"));
         petit.mem = 1;
@@ -550,9 +559,11 @@ mod famille_tests {
         autre.key.pid = 31;
         petit.suspended = true;
         deux.procs.extend([petit, autre]);
-        let pr = projects(&deux, 1, r"C:\Dev", &HashSet::new());
+        let mut lus = Memoire::new();
+        let pr = projects(&deux, 1, r"C:\Dev", &HashSet::new(), &mut lus);
         assert_eq!((pr[0].name.as_str(), pr[0].asleep(), pr[0].keys.len()), ("petit", true, 2));
-        let pr = projects(&s, 1, r"C:\Dev", &HashSet::new());
+        let pr = projects(&s, 1, r"C:\Dev", &HashSet::new(), &mut lus);
+        assert_eq!(lus.len(), s.procs.len(), "les processus terminés sont oubliés");
         let pids: Vec<u32> = pr.iter().flat_map(|x| x.keys.iter().map(|k| k.pid)).collect();
         assert!(!pids.contains(&11) && !pids.contains(&12) && !pids.contains(&10), "{pids:?}");
         assert!(pids.contains(&20) && pids.contains(&21), "{pids:?}");

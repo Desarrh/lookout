@@ -372,6 +372,11 @@ pub fn windows() -> HashMap<u32, String> {
             }
             let mut pid = 0u32;
             wm::GetWindowThreadProcessId(h, &mut pid);
+            // la nôtre : lire son titre attendrait que le fil de la fenêtre soit libre
+            if pid == std::process::id() {
+                map.insert(pid, "Lookout".into());
+                return 1;
+            }
             // déjà un titre pour ce processus : rien de plus à apprendre
             if map.get(&pid).is_some_and(|t| !t.is_empty()) {
                 return 1;
@@ -853,6 +858,41 @@ pub fn autre_ecran(fenetre: isize) -> bool {
     use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
     let devant = unsafe { wm::GetForegroundWindow() };
     !devant.is_null() && unsafe { MonitorFromWindow(devant, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(fenetre as HWND, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// Rien de cette fenêtre n'est visible : d'autres la recouvrent, ou elle est sur un autre bureau.
+/// Points de contrôle tous les ~80 px. Une fenêtre translucide par-dessus ne cache rien : dans le doute, visible.
+pub fn couverte(fenetre: isize) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    let h = fenetre as HWND;
+    let mut cloaked = 0u32;
+    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4) };
+    if cloaked != 0 {
+        return true;
+    }
+    let mut r = RECT::default();
+    if unsafe { wm::GetClientRect(h, &mut r) } == 0 || r.right < 20 || r.bottom < 20 {
+        return false;
+    }
+    let mut o = POINT { x: 0, y: 0 };
+    unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut o) };
+    let pas = |n: i32| (n / 80).clamp(2, 40);
+    let (nx, ny) = (pas(r.right), pas(r.bottom));
+    for iy in 0..=ny {
+        for ix in 0..=nx {
+            let p = POINT { x: o.x + 4 + (r.right - 8) * ix / nx, y: o.y + 4 + (r.bottom - 8) * iy / ny };
+            let dessus = unsafe { wm::GetAncestor(wm::WindowFromPoint(p), wm::GA_ROOT) };
+            // hors de tout écran : rien à voir à cet endroit
+            if dessus.is_null() {
+                continue;
+            }
+            if dessus == h || unsafe { wm::GetWindowLongW(dessus, wm::GWL_EXSTYLE) } as u32 & wm::WS_EX_LAYERED != 0 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// PID de la fenêtre au premier plan.

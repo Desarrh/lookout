@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(tache_de(&x, r"C:\r.exe", "un.dll,A  & B").as_deref(), Some("Un"));
         assert_eq!(tache_de(&x, r"C:\r.exe", "trois.dll"), None, "arguments inconnus : pas de nom");
         assert_eq!(tache_de(&x, r"C:\a\x.exe", "-j"), None, "deux tâches identiques : on ne devine pas");
-        let e = |n: &str, x: &str, on| crate::startup::Entry { name: n.into(), command: x.into(), exe: crate::startup::exe_of(x), source: crate::startup::Source::UserRun, enabled: on };
+        let e = |n: &str, x: &str, on| crate::startup::Entry::new(n.into(), x.into(), crate::startup::Source::UserRun, on);
         let l = [e("Discord", r#""C:\Users\x\AppData\Local\Discord\Update.exe" --processStart Discord.exe"#, true), e("Coupé", r"C:\p\q\r\s.exe", false)];
         assert_eq!(entree_demarrage(r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe", &l).as_deref(), Some("Discord"));
         assert_eq!(entree_demarrage(r"C:\p\q\r\s.exe", &l), None);

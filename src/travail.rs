@@ -57,8 +57,18 @@ pub enum Travail {
     Relancer(String, Box<crate::relance::Relance>),
     /// Ctrl+Maj+Échap ouvre Lookout, ou de nouveau le Gestionnaire de Windows (question admin)
     Gestionnaire(bool),
-    /// entrée de démarrage « tous les utilisateurs » : une question admin, pour elle seule
+    /// activer ou non une entrée de démarrage (« tous les utilisateurs » : une question admin, pour elle seule)
     Demarrage(crate::startup::Entry, bool),
+    /// lire la liste des applis au démarrage (un accès disque par ligne)
+    ListeDemarrage,
+    /// terminer des processus (enfants d'abord) ; `refus` : ceux qu'on n'a pas le droit de viser
+    Terminer { cibles: Vec<Cible>, refus: Vec<String>, nom: String, serveurs: Vec<(String, crate::relance::Relance)> },
+    /// suspendre ou reprendre
+    Suspendre(Vec<Key>, bool),
+    /// vider la mémoire sans fermer
+    Veille(Vec<Cible>),
+    /// endormir ou réveiller un projet (nom, processus)
+    Sieste(String, Vec<Key>, bool),
 }
 
 /// Résultat renvoyé à l'interface.
@@ -74,11 +84,11 @@ pub struct Fini {
     pub fin: bool,
     /// l'état du remplacement du Gestionnaire est à relire
     pub gestionnaire: bool,
-    /// la liste des applis au démarrage est à relire
-    pub demarrage: bool,
+    /// liste des applis au démarrage, relue
+    pub demarrage: Option<Vec<crate::startup::Entry>>,
 }
 
-fn tuer(cibles: &[Cible], errs: &mut Vec<String>) -> (usize, u64) {
+pub fn tuer(cibles: &[Cible], errs: &mut Vec<String>) -> (usize, u64) {
     let (mut n, mut b) = (0, 0u64);
     // captures de la démo : aucun vrai processus, les lignes inventées disparaissent des mesures
     #[cfg(feature = "capture")]
@@ -153,8 +163,82 @@ pub fn endormir(cibles: &[Cible]) -> (usize, u64, Vec<Rec>) {
     (n, freed, recs)
 }
 
+/// Suspend ou reprend ; ceux déjà dans l'état demandé sont sautés (les suspensions s'empileraient).
+/// Renvoie ceux qui ont changé, et les erreurs.
+pub fn suspendre(keys: &[Key], on: bool) -> (Vec<Key>, Vec<String>) {
+    let now = sys::suspended_now();
+    let (mut faits, mut errs) = (Vec::new(), Vec::new());
+    for k in keys.iter().filter(|k| now.contains(&(k.pid, k.ctime)) != on) {
+        match sys::suspend(k.pid, k.ctime, on) {
+            Ok(()) => faits.push(*k),
+            Err(e) => errs.push(e),
+        }
+    }
+    (faits, errs)
+}
+
+/// Endort un projet : processus suspendus, mémoire libérée. Renvoie (suspendus, octets, erreurs, journal).
+pub fn sieste(nom: &str, keys: &[Key]) -> (usize, u64, Vec<String>, Vec<Rec>) {
+    let (faits, errs) = suspendre(keys, true);
+    let freed = faits.iter().map(|k| sys::trim(k.pid, k.ctime).unwrap_or(0)).sum();
+    let journal = if faits.is_empty() { Vec::new() } else { vec![Rec { t: crate::journal::now(), what: "sieste".into(), name: nom.into(), bytes: freed, relance: None }] };
+    (faits.len(), freed, errs, journal)
+}
+
+/// Réveille un projet : reprise, puis préchargement. Renvoie le nombre de processus repris.
+pub fn reveil(keys: &[Key]) -> usize {
+    let (faits, _) = suspendre(keys, false);
+    for k in &faits {
+        let _ = sys::prefetch(k.pid, k.ctime);
+    }
+    faits.len()
+}
+
 pub fn executer(t: Travail) -> Fini {
     match t {
+        Travail::Terminer { cibles, refus, nom, serveurs } => {
+            let mut errs = refus;
+            let (n, libere) = tuer(&cibles, &mut errs);
+            let mut journal = Vec::new();
+            if n > 0 {
+                let t = crate::journal::now();
+                // une ligne pour l'action ; s'il y a plusieurs serveurs, une ligne de plus pour chacun des autres
+                let mut serveurs = serveurs;
+                let relance = serveurs.pop().map(|(_, x)| x);
+                journal = serveurs.into_iter().map(|(n, x)| Rec { t, what: "tué".into(), name: n, bytes: 0, relance: Some(x) }).collect();
+                journal.push(Rec { t, what: "tué".into(), name: nom, bytes: libere, relance });
+            }
+            let (message, erreur) = if errs.is_empty() {
+                (tr!("{n} processus terminé(s) · {s} libérés|{n} processus terminé(s) · {s} libérés", n = n, s = human_bytes(libere)), false)
+            } else {
+                (tr!("{n} terminé(s), {f} échec(s) : {e}|{n} terminé(s), {f} échec(s) : {e}", n = n, f = errs.len(), e = errs[0]), true)
+            };
+            Fini { message, erreur, journal, ..Default::default() }
+        }
+        Travail::Suspendre(keys, on) => match suspendre(&keys, on).1.pop() {
+            Some(e) => Fini { message: e, erreur: true, ..Default::default() },
+            None => Fini { message: if on { tr!("Suspendu (Espace pour reprendre)") } else { tr!("Repris") }.into(), ..Default::default() },
+        },
+        Travail::Veille(cibles) => {
+            let (n, freed, journal) = endormir(&cibles);
+            let erreur = n == 0 && !cibles.is_empty();
+            let message = if erreur { tr!("accès refusé (processus protégé ?)").into() } else { tr!("{n} processus en veille · {s} libérés|{n} processus en veille · {s} libérés", n = n, s = human_bytes(freed)) };
+            Fini { message, erreur, journal, ..Default::default() }
+        }
+        Travail::Sieste(nom, keys, true) => {
+            let (n, freed, mut errs, journal) = sieste(&nom, &keys);
+            let message = if n > 0 {
+                tr!("Projet « {x} » endormi : {n} processus suspendus, {s} libérés|Projet « {x} » endormi : {n} processus suspendus, {s} libérés", x = nom, n = n, s = human_bytes(freed))
+            } else {
+                errs.pop().unwrap_or_else(|| tr!("rien à endormir").into())
+            };
+            Fini { message, erreur: n == 0, journal, ..Default::default() }
+        }
+        Travail::Sieste(nom, keys, false) => {
+            let n = reveil(&keys);
+            Fini { message: tr!("Projet « {x} » réveillé : {n} processus|Projet « {x} » réveillé : {n} processus", x = nom, n = n), ..Default::default() }
+        }
+        Travail::ListeDemarrage => Fini { demarrage: Some(crate::startup::list()), ..Default::default() },
         Travail::Nettoyer(liste) => {
             let (n, freed, errs, journal) = chasser(&liste);
             let (message, erreur) = if errs.is_empty() {
@@ -170,13 +254,21 @@ pub fn executer(t: Travail) -> Fini {
             Fini { message, erreur, fin: true, ..Default::default() }
         }
         Travail::Demarrage(e, on) => {
-            let fait = sys::run_elevated(&crate::startup::commande(&e, on), true) && crate::startup::list().iter().any(|x| x.source == e.source && x.name == e.name && x.enabled == on);
-            let message = match (fait, on) {
-                (true, true) => tr!("« {x} » activé au démarrage", x = e.name),
-                (true, false) => tr!("« {x} » désactivé au démarrage", x = e.name),
+            let r = if e.source.needs_admin() && !sys::is_elevated() {
+                sys::run_elevated(&crate::startup::commande(&e, on), true);
+                Ok(())
+            } else {
+                crate::startup::set_enabled(&e, on)
+            };
+            let liste = crate::startup::list();
+            let fait = liste.iter().any(|x| x.source == e.source && x.name == e.name && x.enabled == on);
+            let message = match (r, fait, on) {
+                (Err(e), ..) => e,
+                (_, true, true) => tr!("« {x} » activé au démarrage", x = e.name),
+                (_, true, false) => tr!("« {x} » désactivé au démarrage", x = e.name),
                 _ => tr!("la modification n’a pas été appliquée").into(),
             };
-            Fini { message, erreur: !fait, demarrage: true, ..Default::default() }
+            Fini { message, erreur: !fait, demarrage: Some(liste), ..Default::default() }
         }
         Travail::Gestionnaire(on) => {
             let (message, erreur) = match sys::set_taskmgr(on) {

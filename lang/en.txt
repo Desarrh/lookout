@@ -7,12 +7,8 @@ Processus = Processes
 Performances = Performance
 Démarrage = Startup
 Chasseur = Hunter
-Chasseur · {s} = Hunter · {s}
-Thème clair = Light theme
-Thème sombre = Dark theme
 Mode jeu actif · Quitter = Game mode on · Exit
 Avant de jouer = Game mode
-Chasse les fantômes sûrs, met en veille les apps en fond, plan Performances élevées (Ctrl+G) = Ends safe ghosts, trims background apps, and switches to High performance (Ctrl+G)
 Liste à plat = Flat list
 Arbre parent / enfants = Process tree
 Modifier les raccourcis = Edit shortcuts
@@ -42,7 +38,6 @@ Réseau = Network
 Voir les graphiques (Ctrl+Maj+G) = Show graphs (Ctrl+Shift+G)
 Chasseur de RAM = RAM hunter
 Rien à chasser = All clear
-aucun fantôme détecté = no ghosts found
 {s} récupérables = {s} to reclaim
 {n} fantôme|{n} fantômes = {n} ghost|{n} ghosts
 {n} sûr|{n} sûrs = {n} safe|{n} safe
@@ -59,7 +54,6 @@ engagée {c} / {l} = committed {c} / {l}
 en veille {s} = standby {s}
 {n} sélectionné|{n} sélectionnés = {n} selected|{n} selected
 mesure {m} ms · image {i} ms = sample {m} ms · frame {i} ms
-Coût d’une mesure (thread d’arrière-plan) et d’une image d’interface = Time to take one sample (background thread) and to draw one frame
 ordre figé = order frozen
 
 # --- Process list ---
@@ -82,7 +76,6 @@ Basculer vers la fenêtre   Entrée = Switch to window   Enter
 Fermer proprement = Close window
 Terminer   Suppr = End process   Del
 Terminer l’arborescence   Maj+Suppr = End process tree   Shift+Del
-Mettre en veille (libérer sa RAM sans fermer) = Trim memory (free its RAM, keep it open)
 Reprendre   Espace = Resume   Space
 Suspendre   Espace = Suspend   Space
 Priorité = Priority
@@ -122,12 +115,6 @@ Chemin = Path
 Ouvrir l’emplacement = Open file location
 
 # --- RAM hunter ---
-Aucun fantôme = No ghosts
-Rien ne tourne pour rien : pas de serveur de dev oublié, d’orphelin ni d’app cachée gourmande. = Nothing is running for nothing: no forgotten dev servers, orphans, or hungry hidden apps.
-{n} fantôme(s) · les cibles sûres sont pré-cochées, le reste est à vérifier|{n} fantôme(s) · les cibles sûres sont pré-cochées, le reste est à vérifier = {n} ghost · safe ones are already checked, review the rest|{n} ghosts · safe ones are already checked, review the rest
-Termine chaque processus coché avec ses descendants = Ends every checked process along with its child processes
-tout décocher = uncheck all
-tout cocher = check all
 sûr = safe
 Toujours ignorer = Always ignore
 Liste blanche : « {x} » = Add to ignore list: "{x}"
@@ -135,10 +122,7 @@ Arrêter WSL = Shut down WSL
 Quitter Docker = Quit Docker
 Voir = Show
 Liste blanche ({c}) = Ignore list ({c})
-Vide. « Toujours ignorer » ajoute un processus ici (par nom, ou nom | fragment de ligne de commande). = Empty. "Always ignore" adds a process here (by name, or name | part of its command line).
 Retirer de la liste blanche = Remove from ignore list
-Règles : seuls tes processus (pas les services ni Windows) sont examinés. Claude Code, VS Code, Steam, Discord et l’explorateur ne sont jamais proposés. = Only your own processes are checked, never services or Windows. Claude Code, VS Code, Steam, Discord, and File Explorer are never flagged.
-« Sûr » : orphelin ou démon conçu pour se relancer, inactif depuis plusieurs minutes. = "Safe" means an orphan, or a daemon built to restart on demand, that has been idle for several minutes.
 
 Serveurs de dev = Dev servers
 Orphelins = Orphans
@@ -148,7 +132,6 @@ Lourds et inactifs = Heavy and idle
 Docker = Docker
 Machines virtuelles = Virtual machines
 
-conteneur {i} · inactif depuis {d} = container {i} · idle for {d}
 active = active
 lancé depuis {x} = started by {x}
 terminal fermé = terminal closed
@@ -182,7 +165,6 @@ Copilot sans fenêtre = Copilot with no window
 Cortana = Cortana
 
 # --- Performance ---
-mémoire dédiée utilisée {s} = dedicated memory in use: {s}
 lecture {r} · écriture {w} = read {r} · write {w}
 reçu {r} · envoyé {s} = received {r} · sent {s}
 rien de notable = nothing stood out
@@ -204,17 +186,6 @@ et {n} autre(s)|et {n} autre(s) = and {n} more|and {n} more
 
 # --- Game mode ---
 Mode avant de jouer = Game mode
-{name} : pic {p} · {a} disponibles — ça passe = {name}: peaks at {p} · {a} available — you're good
-{name} : pic {p} · il te manque {m} — coche ce qu’il faut ci-dessous = {name}: peaks at {p} · you're {m} short — check what you need below
-Chasser les fantômes sûrs — {n} processus, {s}|Chasser les fantômes sûrs — {n} processus, {s} = End safe ghosts — {n} process, {s}|End safe ghosts — {n} processes, {s}
-Mettre en veille les apps en arrière-plan — {n} processus, jusqu’à {s}|Mettre en veille les apps en arrière-plan — {n} processus, jusqu’à {s} = Trim background apps — {n} process, up to {s}|Trim background apps — {n} processes, up to {s}
-Vide leur RAM sans les fermer (navigateur, Spotify…). Elles restent ouvertes et se réveillent un peu plus lentement. Discord, Steam et la fenêtre au premier plan ne sont pas touchés. = Frees their RAM without closing them (browser, Spotify…). They stay open and are a bit slower to come back. Discord, Steam, and the window in front are left alone.
-Vider la mémoire en veille — {s} = Clear standby memory — {s}
-Nécessite les droits administrateur = Requires administrator rights
-nécessite l’admin = requires admin
-Plan « Performances élevées » — déjà au maximum ({cur}), rien à changer = High performance power plan — you're already maxed out ({cur})
-Plan « Performances élevées » (actuel : {cur}) = High performance power plan (current: {cur})
-restauré en cliquant « Quitter » ou avec Lookout.exe --apres-jeu = restored when you click "Exit" or run Lookout.exe --apres-jeu
 Lancer   Entrée = Start   Enter
 Annuler = Cancel
 
@@ -223,7 +194,6 @@ Ctrl+K (ou Ctrl+P) = Ctrl+K (or Ctrl+P)
 Palette de commandes = Command palette
 Ctrl+F ou taper = Ctrl+F or just type
 Rechercher, floue (nom, PID, :port…) ; Tab complète, ↓ suggestions = Fuzzy search (name, PID, :port…); Tab completes, ↓ shows suggestions
-Processus / Chasseur / Performances / Démarrage (aussi Ctrl+Maj+P / F / G / D) = Processes / Hunter / Performance / Startup (also Ctrl+Shift+P / F / G / D)
 ↑ ↓ PgPréc PgSuiv Début Fin = ↑ ↓ PgUp PgDn Home End
 Naviguer (Maj : étendre la sélection) = Move around (hold Shift to extend the selection)
 Replier / déplier (arbre) = Collapse / expand (tree)
@@ -266,15 +236,10 @@ Aller à {x} ({pid}) · {s} = Go to {x} ({pid}) · {s}
 Terminer tous les « {x} » ({c}) = End all "{x}" processes ({c})
 
 # --- Games and history ---
-Jeux = Games
 pic {s} = peak {s}
 ça passe = enough RAM
-il te manque {m} — le chasseur en récupère {r} = {m} short — the hunter can free {r}
 il te manque {m} = {m} short
 Journal = History
-{s} récupérés cette semaine = {s} reclaimed this week
-{n} action(s)|{n} action(s) = {n} action|{n} actions
-Coupable n°1 : {x} — {s} en {n} fois|Coupable n°1 : {x} — {s} en {n} fois = Top offender: {x} — {s}, {n} time|Top offender: {x} — {s} over {n} times
 Détail = Details
 à l’instant = just now
 il y a {n} min = {n} min ago
@@ -289,13 +254,11 @@ cache = cleared
 mémoire en veille = standby memory
 
 # --- Startup ---
-Celles qui tournent occupent {s} en ce moment. Désactiver : ne plus se lancer avec Windows (rien n’est désinstallé). = The ones running now use {s}. Turning one off stops it from starting with Windows (nothing gets uninstalled).
 Actualiser = Refresh
 Désactiver au démarrage = Don't run at startup
 Activer au démarrage = Run at startup
 en cours · {c} = running · {c}
 ne tourne pas = not running
-Sources : clés Run du registre (utilisateur, machine, 32 bits) et dossiers Démarrage — les mêmes que le Gestionnaire des tâches. Les tâches planifiées et services ne sont pas listés. = Sources: the registry Run keys (user, machine, 32-bit) and the Startup folders, same as Task Manager. Scheduled tasks and services aren't listed.
 Registre (utilisateur) = Registry (current user)
 Registre (tous les utilisateurs) = Registry (all users)
 Registre 32 bits (tous) = Registry, 32-bit (all users)
@@ -304,7 +267,6 @@ Dossier Démarrage (tous) = Startup folder (all users)
 accès refusé — relance Lookout en admin pour les entrées « tous les utilisateurs » = access denied — restart Lookout as admin to change entries that apply to all users
 
 # --- Messages ---
-Ctrl+Maj+Échap ouvre une ancienne copie de Lookout : Ctrl+K → « Mettre à jour la copie du Gestionnaire » = Ctrl+Shift+Esc opens an older copy of Lookout. Press Ctrl+K and pick "Update the Task Manager replacement"
 {n} processus terminé(s) · {s} libérés|{n} processus terminé(s) · {s} libérés = Ended {n} process · {s} freed|Ended {n} processes · {s} freed
 {n} terminé(s), {f} échec(s) : {e}|{n} terminé(s), {f} échec(s) : {e} = Ended {n}, {f} failed: {e}|Ended {n}, {f} failed: {e}
 Aucune fenêtre à fermer (utilise « Terminer ») = No window to close (use "End process" instead)
@@ -320,7 +282,6 @@ Nettoyage en cours ({n} fantôme(s))…|Nettoyage en cours ({n} fantôme(s))… 
 Élévation annulée = Administrator request canceled
 Ctrl+Maj+Échap ouvre maintenant Lookout = Ctrl+Shift+Esc now opens Lookout
 Gestionnaire des tâches Windows rétabli = Windows Task Manager restored
-Copie du Gestionnaire des tâches mise à jour = Task Manager replacement updated
 Projet « {x} » endormi : {n} processus suspendus, {s} libérés|Projet « {x} » endormi : {n} processus suspendus, {s} libérés = Project "{x}" is asleep: {n} process suspended, {s} freed|Project "{x}" is asleep: {n} processes suspended, {s} freed
 rien à endormir = nothing to put to sleep
 Projet « {x} » réveillé : {n} processus|Projet « {x} » réveillé : {n} processus = Woke project "{x}": {n} process|Woke project "{x}": {n} processes
@@ -393,10 +354,8 @@ processus {p} ms · fenêtres {w} · ports {n} · compteurs PDH {c} · reste {r}
 Apparence… = Appearance…
 Aucun jeu suivi = No game tracked yet
 Basculer clair / sombre = Switch light / dark
-Besoin : pic + 10 % de marge = Needed: peak + 10% margin
 Ces fantômes ont déjà disparu. = These ghosts are already gone.
 Disponible = Available
-Disponible maintenant = Available now
 Fantômes = Ghosts
 Lancer le mode jeu = Start game mode
 Lancer le mode jeu ? = Start game mode?
@@ -429,8 +388,6 @@ ven = Fri
 {p} → Performances élevées = {p} → High performance
 {s} de cache = {s} of cache
 {s} en ce moment = {s} right now
-{t} {u} · {a} utilisés · {c} en cache · {l} libres = {t} {u} · {a} in use · {c} cached · {l} free
-{t} {u} · {a} utilisés · {d} disponibles = {t} {u} · {a} in use · {d} available
 à décider = your call
 à décider : {x} = your call: {x}
 
@@ -441,23 +398,16 @@ Alertes = Alerts
 Fuites mémoire = Memory leaks
 Applis ignorées = Ignored apps
 Surveiller de nouveau = Watch again
-{n} appli(s) dont la RAM monte sans arrêt|{n} appli(s) dont la RAM monte sans arrêt = {n} app whose memory keeps climbing|{n} apps whose memory keeps climbing
 il y a {d} = {d} ago
 Pendant le jeu = While gaming
-cause : {x} ({v}) = cause: {x} ({v})
 Détails = Details
 Ignorer {x} = Ignore {x}
 Fermer {x} = Close {x}
 Terminer {x} = End {x}
 Mettre {x} en pause = Pause {x}
-{x} est protégé : aucune fermeture proposée. = {x} is protected, so closing it isn't offered.
-{x} est protégé : aucune action proposée. = {x} is protected, so no action is offered.
-Fermer l’alerte = Dismiss alert
 +{x} en {h} = +{x} in {h}
 Mettre en veille = Trim memory
-Suivre les fuites mémoire = Track memory leaks
 « {x} » ne sera plus signalé = "{x}" won't be reported again
-Processus / Chasseur / Performances / Démarrage / Surveillance (aussi Ctrl+Maj+P / F / G / D) = Processes / Hunter / Performance / Startup / Watch (also Ctrl+Shift+P / F / G / D)
 
 # --- Mise à jour ---
 Mettre à jour ({v}) = Update ({v})
@@ -469,19 +419,11 @@ Lancé par {x} = Started by {x}
 Outil = Tool
 Projet = Project
 Branche git = Git branch
-{n} serveur de dev en écoute|{n} serveurs de dev en écoute = {n} dev server listening|{n} dev servers listening
-{n} programme écoute sur un port TCP|{n} programmes écoutent sur un port TCP = {n} program is listening on a TCP port|{n} programs are listening on a TCP port
-Montrer tous les programmes = Show every program
-Aucun serveur de dev en cours. = No dev server is running.
 +{n} autre|+{n} autres = +{n} more|+{n} more
 Voir le processus = Show the process
-depuis {d} = for {d}
-écoute sur 0.0.0.0 = listening on 0.0.0.0
 orphelin = orphaned
-branche {b} = branch {b}
 Relancer = Restart
 Copier la commande = Copy the command
-Relancer rouvre la même commande dans le même dossier, dans un nouveau terminal. Pas restitués : les variables d’environnement de l’ancien terminal, son affichage, et ce que le serveur avait en mémoire. = Restart runs the same command in the same folder, in a new terminal. Not restored: the old terminal's environment variables, its output, and whatever the server had in memory.
 Relance de « {x} »… = Restarting "{x}"…
 « {x} » non relancé : {e} = "{x}" was not restarted: {e}
 dossier introuvable : {d} = folder not found: {d}
@@ -503,8 +445,6 @@ Mémoire vidéo = Video memory
 dédiée = dedicated
 partagée = shared
 + {s} en RAM = + {s} in RAM
-Il te manque {s} de mémoire vidéo (pic {p}). = You are {s} short of video memory (peak {p}).
-Mémoire vidéo : ça passe (pic {p}). = Video memory: you're good (peak {p}).
 
 # --- Group by program ---
 Regrouper par programme = Group by program

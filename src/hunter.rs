@@ -658,7 +658,7 @@ mod tests {
         // Vigie elle-même, lancée par un terminal
         procs.push(proc(MOI - 1, None, "WindowsTerminal.exe"));
         procs.push(proc(MOI, Some(MOI - 1), "vigie.exe"));
-        Snapshot { procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }
+        Snapshot { partiel: false, procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }
     }
 
     fn chasse(s: &Snapshot) -> Vec<Ghost> {

@@ -83,10 +83,39 @@ struct Runner {
     next_repaint: Option<Instant>,
     /// la première image est affichée : la nouvelle version (après mise à jour) est confirmée
     confirmee: bool,
+    /// Lookout a le clavier : l'utilisateur le regarde
+    focus: bool,
+    /// fenêtre entièrement couverte : heure du prochain coup d'œil (aucun événement ne le dit)
+    guet: Option<Instant>,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
 }
 
 impl Runner {
+    /// Rythme de mesure : normal devant, 2 s quand l'utilisateur est ailleurs, 10 s et aucune image si la
+    /// fenêtre est réduite ou entièrement couverte.
+    fn regime(&mut self) {
+        let (Some(g), Some(app)) = (&self.gfx, self.app.as_mut()) else { return };
+        let sz = g.window.inner_size();
+        let reduite = sz.width == 0 || sz.height == 0 || g.window.is_minimized().unwrap_or(false);
+        // fenêtre de test : jamais le focus, toujours au fond ; `VIGIE_TEST_REGIME` choisit (`discret`, `couverte`)
+        let essai = std::env::var("VIGIE_TEST_REGIME").ok().filter(|_| socle::testmode::enabled());
+        let (devant, couverte) = if socle::testmode::enabled() && essai.as_deref() != Some("reel") {
+            (essai.is_none(), essai.as_deref() == Some("couverte"))
+        } else {
+            (self.focus, !self.focus && !reduite && hwnd(&g.window).is_some_and(sys::couverte))
+        };
+        if essai.is_some() {
+            eprintln!("regime : devant {devant}, couverte {couverte}, reduite {reduite}");
+        }
+        self.guet = couverte.then(|| Instant::now() + Duration::from_secs(1));
+        app.set_discret(!devant);
+        let cachee = app.minimized;
+        app.set_background(reduite || couverte);
+        if cachee && !app.minimized {
+            g.window.request_redraw();
+        }
+    }
+
     fn paint(&mut self) {
         let (Some(gfx), Some(app)) = (self.gfx.as_mut(), self.app.as_mut()) else { return };
         // réduite : aucune image (les mesures sont traitées sans dessiner)
@@ -271,20 +300,16 @@ impl ApplicationHandler<UserEvent> for Runner {
                     gfx.window.request_redraw();
                 }
             }
-            WindowEvent::Occluded(o) => {
-                if let Some(app) = self.app.as_mut() {
-                    app.set_background(o);
-                }
-                if !o {
+            WindowEvent::Focused(f) => {
+                self.focus = f;
+                if resp.repaint {
                     gfx.window.request_redraw();
                 }
+                self.regime();
             }
-            WindowEvent::Resized(sz) => {
-                let min = sz.width == 0 || sz.height == 0 || gfx.window.is_minimized().unwrap_or(false);
-                if let Some(app) = self.app.as_mut() {
-                    app.set_background(min);
-                }
+            WindowEvent::Resized(_) => {
                 gfx.window.request_redraw();
+                self.regime();
             }
             _ => {
                 if resp.repaint {
@@ -315,6 +340,7 @@ impl ApplicationHandler<UserEvent> for Runner {
             UserEvent::Sample => {
                 // réduite : on traite la mesure sans dessiner ; sinon une image normale
                 // réduite, ou jeu / vidéo en plein écran par-dessus : mesure traitée, aucune image
+                self.regime();
                 if let Some(app) = self.app.as_mut() {
                     app.tick();
                     // alerte : la barre des tâches clignote (ne prend jamais le focus) ; jamais en test
@@ -354,6 +380,14 @@ impl ApplicationHandler<UserEvent> for Runner {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.guet.is_some_and(|t| t <= Instant::now()) {
+            self.regime();
+        }
+        if let Some(t) = self.guet {
+            // couverte : aucune image à prévoir, juste le prochain coup d'œil
+            el.set_control_flow(ControlFlow::WaitUntil(t));
+            return;
+        }
         match self.next_repaint {
             Some(t) if t <= Instant::now() => {
                 self.next_repaint = None;
@@ -394,7 +428,7 @@ fn app_sans_fenetre() -> app::App {
     let mut a = app::App::new(&ctx, s);
     a.headless = true;
     let t0 = Instant::now();
-    while a.snap.is_none() && t0.elapsed() < Duration::from_secs(8) {
+    while a.snap.as_ref().is_none_or(|s| s.partiel) && t0.elapsed() < Duration::from_secs(8) {
         std::thread::sleep(Duration::from_millis(30));
         a.tick();
     }
@@ -926,6 +960,6 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = proxy.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), next_repaint: None, confirmee: false, proxy: proxy_app };
+    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), next_repaint: None, confirmee: false, focus: true, guet: None, proxy: proxy_app };
     let _ = event_loop.run_app(&mut runner);
 }

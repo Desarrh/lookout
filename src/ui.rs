@@ -702,9 +702,9 @@ impl App {
                 self.rows_dirty = true;
             }
         }
-        let ghosts: std::collections::HashMap<Key, &str> = self.ghosts.iter().map(|g| (g.key, g.reason.as_str())).collect();
-        let ghosts: std::collections::HashMap<Key, String> = ghosts.into_iter().map(|(k, v)| (k, v.to_string())).collect();
-        let rows = self.rows.clone();
+        let ghosts: std::collections::HashMap<Key, usize> = self.ghosts.iter().enumerate().map(|(i, g)| (g.key, i)).collect();
+        // empruntées le temps du dessin, rendues juste après
+        let rows = std::mem::take(&mut self.rows);
         let mut acts: Vec<Action> = Vec::new();
         let mut toggle: Option<Key> = None;
         let mut click: Option<(Key, egui::Modifiers)> = None;
@@ -840,8 +840,8 @@ impl App {
                     if let Some(w) = &pr.window {
                         ui.label(tr!("Fenêtre : {w}", w = w));
                     }
-                    if let Some(g) = ghosts.get(&pr.key) {
-                        icon_label(ui, Icon::Ghost, g.as_str(), 12.5, p.live);
+                    if let Some(g) = ghosts.get(&pr.key).and_then(|i| self.ghosts.get(*i)) {
+                        icon_label(ui, Icon::Ghost, g.reason.as_str(), 12.5, p.live);
                     }
                     if let Some(path) = &pr.path {
                         ui.label(RichText::new(&**path).color(p.muted).size(11.5));
@@ -897,6 +897,7 @@ impl App {
                 self.s.details = true;
             }
         }
+        self.rows = rows;
         if let Some(k) = toggle {
             let plis = if self.groupes.contains_key(&k) { &mut self.groupes_ouverts } else { &mut self.collapsed };
             if !plis.remove(&k) {
@@ -2009,8 +2010,12 @@ impl App {
     // ---------- Démarrage ----------
     fn draw_startup(&mut self, ui: &mut Ui) {
         let p = self.pal;
+        // lue hors du fil de la fenêtre : un accès disque par ligne, un lecteur réseau peut être coupé
         if self.startup.is_none() {
-            self.startup = Some(crate::startup::list());
+            if self.busy == 0 {
+                self.spawn_job(crate::travail::Travail::ListeDemarrage);
+            }
+            return;
         }
         let list = self.startup.clone().unwrap_or_default();
         // RAM actuelle de chaque app (processus lancés depuis le même exe)
@@ -2056,7 +2061,7 @@ impl App {
                         acts.push(Action::StartupToggle(i, !e.enabled));
                     }
                     let mut x = rect.left() + 58.0;
-                    if let Some(exe) = e.exe.as_ref().filter(|x| std::path::Path::new(x.as_str()).is_file()) {
+                    if let Some(exe) = e.exe.as_ref().filter(|_| e.existe) {
                         let key: Arc<str> = Arc::from(exe.as_str());
                         if let Some(tex) = self.icon(&key).and_then(|en| en.tex.clone()) {
                             ui.painter().image(tex.id(), Rect::from_center_size(pos2(x + 9.0, rect.center().y), vec2(18.0, 18.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

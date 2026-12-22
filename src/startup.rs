@@ -52,6 +52,15 @@ pub struct Entry {
     pub exe: Option<String>,
     pub source: Source,
     pub enabled: bool,
+    /// l'exe est là (vérifié à la lecture de la liste, jamais pendant le dessin)
+    pub existe: bool,
+}
+
+impl Entry {
+    pub fn new(name: String, command: String, source: Source, enabled: bool) -> Entry {
+        let exe = exe_of(&command);
+        Entry { existe: exe.as_ref().is_some_and(|x| std::path::Path::new(x).is_file()), exe, name, command, source, enabled }
+    }
 }
 
 fn open(root: HKEY, path: &str, access: u32) -> Option<HKEY> {
@@ -183,7 +192,7 @@ pub fn list() -> Vec<Entry> {
     for (src, root, wow) in [(Source::UserRun, HKEY_CURRENT_USER, false), (Source::MachineRun, HKEY_LOCAL_MACHINE, false), (Source::MachineRun32, HKEY_LOCAL_MACHINE, true)] {
         for (name, command) in string_values(root, RUN, wow) {
             let enabled = approved_state(src, &name);
-            out.push(Entry { exe: exe_of(&command), name, command, source: src, enabled });
+            out.push(Entry::new(name, command, src, enabled));
         }
     }
     let folders = [
@@ -202,7 +211,8 @@ pub fn list() -> Vec<Entry> {
             // raccourci : on ne lit pas la cible (COM), le nom suffit à retrouver l'app
             let exe = if path.extension().map(|x| x.eq_ignore_ascii_case("exe")).unwrap_or(false) { Some(path.to_string_lossy().to_lowercase()) } else { None };
             let enabled = approved_state(src, &name);
-            out.push(Entry { name, command: path.to_string_lossy().into_owned(), exe, source: src, enabled });
+            let existe = exe.as_ref().is_some_and(|x| std::path::Path::new(x).is_file());
+            out.push(Entry { name, command: path.to_string_lossy().into_owned(), exe, source: src, enabled, existe });
         }
     }
     out.sort_by(|a, b| b.enabled.cmp(&a.enabled).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -245,7 +255,7 @@ mod tests {
     #[test]
     fn commande_d_une_entree() {
         use super::*;
-        let e = |n: &str, source| Entry { name: n.into(), command: String::new(), exe: None, source, enabled: true };
+        let e = |n: &str, source| Entry::new(n.into(), String::new(), source, true);
         let l = [e("Appli é \"x\"", Source::UserRun), e("Appli é \"x\"", Source::MachineRun32), e("Autre", Source::CommonFolder)];
         for x in &l {
             let c = commande(x, false);

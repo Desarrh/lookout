@@ -262,7 +262,7 @@ fn snapshot(t: u64) -> Snapshot {
         handles: 128_904,
         repete: false,
     };
-    Snapshot { procs, totals, cost_ms: 1.2, ncpu: 16, parts: String::new(), fullscreen: false }
+    Snapshot { partiel: false, procs, totals, cost_ms: 1.2, ncpu: 16, parts: String::new(), fullscreen: false }
 }
 
 /// Remplace le thread d'échantillonnage : 110 mesures d'un coup (courbes déjà remplies), puis une toutes les 300 ms.
@@ -287,7 +287,7 @@ pub fn spawn(out: impl Fn(Arc<Snapshot>) + Send + 'static) {
 }
 
 pub fn startup() -> Vec<Entry> {
-    let e = |name: &str, command: &str, source, enabled| Entry { name: name.into(), exe: crate::startup::exe_of(command), command: command.into(), source, enabled };
+    let e = |name: &str, command: &str, source, enabled| Entry::new(name.into(), command.into(), source, enabled);
     vec![
         e("Browser", r#""D:\Apps\Browser\browser.exe" --no-startup-window"#, Source::UserRun, true),
         e("Chat", r#""D:\Apps\Chat\chatapp.exe" --background"#, Source::UserRun, true),

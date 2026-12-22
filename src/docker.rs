@@ -67,8 +67,11 @@ fn docker(args: &[&str]) -> Result<String, String> {
     crate::sys::run_hidden("docker", args)
 }
 
-/// Thread de surveillance ; `running` dit s'il faut interroger (Docker Desktop présent).
-pub fn spawn(running: Arc<std::sync::atomic::AtomicBool>, repaint: impl Fn() + Send + 'static) -> Shared {
+/// Thread de surveillance ; le canal dit s'il faut interroger (Docker Desktop présent). Sans Docker,
+/// il dort sans jamais se réveiller.
+pub fn spawn(repaint: impl Fn() + Send + 'static) -> (Shared, std::sync::mpsc::Sender<bool>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = std::sync::mpsc::channel();
     let shared: Shared = Arc::new(Mutex::new(State::default()));
     let out = shared.clone();
     std::thread::Builder::new()
@@ -76,8 +79,14 @@ pub fn spawn(running: Arc<std::sync::atomic::AtomicBool>, repaint: impl Fn() + S
         .spawn(move || {
             let mut last_active: HashMap<String, (Instant, bool)> = HashMap::new();
             let mut first = true;
+            let mut running = false;
             loop {
-                if running.load(std::sync::atomic::Ordering::Relaxed) {
+                match if running { rx.recv_timeout(Duration::from_secs(20)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
+                    Ok(b) => running = b,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                if running {
                     let res = (|| -> Result<Vec<Container>, String> {
                         let ps = docker(&["ps", "--no-trunc", "--format", "{{json .}}"])?;
                         let list: Vec<Ps> = ps.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -124,7 +133,6 @@ pub fn spawn(running: Arc<std::sync::atomic::AtomicBool>, repaint: impl Fn() + S
                         s.updated = Some(Instant::now());
                     }
                     repaint();
-                    std::thread::sleep(Duration::from_secs(20));
                 } else {
                     if let Ok(mut s) = out.lock() {
                         if s.updated.is_some() {
@@ -132,12 +140,11 @@ pub fn spawn(running: Arc<std::sync::atomic::AtomicBool>, repaint: impl Fn() + S
                         }
                     }
                     first = true;
-                    std::thread::sleep(Duration::from_secs(5));
                 }
             }
         })
         .ok();
-    shared
+    (shared, tx)
 }
 
 pub fn stop(id: &str) -> Result<(), String> {

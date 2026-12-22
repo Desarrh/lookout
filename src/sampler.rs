@@ -1,7 +1,7 @@
 //! Thread d'échantillonnage : une mesure par intervalle, envoyée à l'interface qui ne redessine
 //! qu'à réception. Rien ne tourne entre deux mesures (attente bloquante sur le canal de commandes).
 use crate::pdh::Pdh;
-use crate::sys::{self, Port, Raw};
+use crate::sys::{self, Port};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -90,7 +90,11 @@ impl Totals {
     }
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
+    /// première mesure, sans les chemins ni les commandes (la suite arrive aussitôt) : de quoi afficher
+    /// la liste, jamais de quoi décider
+    pub partiel: bool,
     pub procs: Vec<Proc>,
     pub totals: Totals,
     /// coût de la mesure (ms), affiché dans la barre d'état
@@ -116,6 +120,10 @@ pub enum Cmd {
     Background(bool),
     /// une app est en plein écran, mais Lookout reste visible sur un autre écran
     Ailleurs(bool),
+    /// l'utilisateur est dans une autre fenêtre : 2 s suffisent
+    Discret(bool),
+    /// volet de détails ouvert : le seul endroit qui montre les ports UDP
+    Udp(bool),
 }
 
 struct Prev {
@@ -155,6 +163,8 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
     let mut last_sys = sys::system_times();
     let mut background_cmd = false;
     let mut ailleurs = false;
+    let mut discret = false;
+    let mut udp = false;
     let mut tick: u64 = 0;
     let mut ports: HashMap<u32, Arc<[Port]>> = HashMap::new();
     let mut clients: std::collections::HashSet<u32> = Default::default();
@@ -181,7 +191,7 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
         let wins = sys::windows();
         let t_wins = t0.elapsed();
         if !background || tick % 3 == 0 {
-            let (p, c) = sys::reseau(true);
+            let (p, c) = sys::reseau(udp);
             ports = p.into_iter().map(|(k, v)| (k, Arc::from(v))).collect();
             clients = c;
         }
@@ -246,7 +256,12 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                 None => (0.0, 0.0, now, now, false),
             };
             seen.insert(key, Prev { cpu_time: r.cpu_time, io, ops: r.io_ops, last_active, calme, never });
-            let c = cache.entry(key).or_insert_with(|| fetch_cached(r));
+            let (path, cmd) = if tick == 0 {
+                (None, None)
+            } else {
+                let c = cache.entry(key).or_insert_with(|| fetch_cached(r.pid));
+                (c.path.clone(), c.cmd.clone())
+            };
             let parent = ctime_of
                 .get(&r.ppid)
                 .filter(|&&pc| r.ppid != r.pid && r.ppid != 0 && pc <= r.create_time)
@@ -261,8 +276,8 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                 ppid: r.ppid,
                 parent,
                 name,
-                path: c.path.clone(),
-                cmd: c.cmd.clone(),
+                path,
+                cmd,
                 session: r.session,
                 threads: r.threads,
                 handles: r.handles,
@@ -316,9 +331,19 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
         let ms = |d: Duration| d.as_secs_f32() * 1000.0;
         let un = |v: f32| format!("{v:.1}");
         let parts = socle::tr!("processus {p} ms · fenêtres {w} · ports {n} · compteurs PDH {c} · reste {r}", p = un(ms(t_procs)), w = un(ms(t_wins - t_procs)), n = un(ms(t_ports - t_wins)), c = un(ms(t_pdh - t_ports)), r = un(cost_ms - ms(t_pdh)));
-        out(Arc::new(Snapshot { procs, totals, cost_ms, ncpu, parts, fullscreen }));
+        let mut snap = Snapshot { partiel: false, procs, totals, cost_ms, ncpu, parts, fullscreen };
         if tick == 0 {
+            // chemins et commandes : chaque processus est ouvert une fois (~80 ms), après la première image
+            out(Arc::new(Snapshot { partiel: true, ..snap.clone() }));
+            for p in &mut snap.procs {
+                let c = fetch_cached(p.key.pid);
+                (p.path, p.cmd) = (c.path.clone(), c.cmd.clone());
+                cache.insert(p.key, c);
+            }
+            out(Arc::new(snap));
             pdh = Pdh::new(gpu);
+        } else {
+            out(Arc::new(snap));
         }
         tick += 1;
 
@@ -326,7 +351,7 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
         // réduite : une mesure toutes les 10 s au plus (CPU ≈ 0 au repos, règle 1)
         let wait = if background {
             interval.max(BACKGROUND_INTERVAL)
-        } else if fullscreen {
+        } else if fullscreen || discret {
             interval.max(DISCRET_INTERVAL)
         } else {
             interval
@@ -346,6 +371,13 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                     // laisse le temps au noyau de retirer le processus tué
                     std::thread::sleep(Duration::from_millis(120));
                     break;
+                }
+                Ok(Cmd::Udp(b)) => udp = b,
+                Ok(Cmd::Discret(b)) => {
+                    // de retour devant : une mesure tout de suite
+                    if std::mem::replace(&mut discret, b) && !b {
+                        break;
+                    }
                 }
                 Ok(Cmd::Ailleurs(b)) => {
                     let avant = ailleurs;
@@ -368,11 +400,11 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
     }
 }
 
-fn fetch_cached(r: &Raw) -> Cached {
-    if r.pid <= 4 {
+fn fetch_cached(pid: u32) -> Cached {
+    if pid <= 4 {
         return Cached { path: None, cmd: None };
     }
-    Cached { path: sys::process_path(r.pid).map(Arc::from), cmd: sys::process_cmdline(r.pid).map(Arc::from) }
+    Cached { path: sys::process_path(pid).map(Arc::from), cmd: sys::process_cmdline(pid).map(Arc::from) }
 }
 
 fn filetime_now() -> i64 {
