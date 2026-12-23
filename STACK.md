@@ -123,14 +123,18 @@ Le Gestionnaire des tâches de Windows montre ce qui tourne, mais il ne dit pas 
 - **Mesure** : une mesure par seconde, envoyée par `mpsc`, puis réveil direct de la boucle (`UserEvent::Sample`). Ce n'est pas `request_repaint`, car egui ne relaie plus les demandes de dessin quand aucune image n'est dessinée (fenêtre réduite).
 - **Travail** (à la demande) : exécute un plan (`travail::Travail`) et renvoie un résultat (`Fini`) affiché en toast. L'interface ne bloque pas pendant `wsl --shutdown`, `docker stop`, les kills ou le plan d'alimentation.
 - **Icônes** : charge une fois chaque icône d'exe et sa description.
-- **Docker** : dort 5 s tant que Docker est arrêté, interroge toutes les 20 s sinon.
+- **Docker** : dort tant que Docker est arrêté (canal), interroge toutes les 20 s sinon.
 
 ### Régime arrière-plan
-Quand la fenêtre est réduite, ou qu'un jeu ou une vidéo est en plein écran (`SHQueryUserNotificationState`) :
+Quand la fenêtre est réduite, entièrement couverte (`sys::couverte` : `WindowFromPoint` tous les 80 px, revérifié chaque seconde, car Windows ne le signale pas), ou qu'un jeu ou une vidéo est en plein écran sur le même écran (`SHQueryUserNotificationState`) :
 - une mesure toutes les 10 s (`BACKGROUND_INTERVAL`) ;
 - pas de compteurs PDH (dernières valeurs gardées), sauf la mémoire vidéo, dans sa propre requête (pic des jeux) ;
 - ports une mesure sur trois ;
 - chaque mesure est traitée sans dessiner : pics des jeux, boîte noire et chasseur restent à jour.
+
+Quand l'utilisateur est dans une autre fenêtre, ou joue sur un autre écran : 2 s au lieu d'une (`DISCRET_INTERVAL`), avec tout le reste. Retour au premier plan : mesure immédiate.
+
+La première mesure part en deux fois : sans chemins ni commandes (`Snapshot::partiel`, la liste s'affiche, rien n'est décidé), puis complète (~80 ms, chaque processus est ouvert une fois). Les ports UDP ne sont lus que volet de détails ouvert.
 
 Les compteurs PDH sont créés **après** la première mesure (leur initialisation prend plusieurs centaines de ms) : la fenêtre a ses données tout de suite.
 
@@ -202,7 +206,7 @@ Les tests écrivent leurs données sous `C:\Dev\vigie\target\` avec `VIGIE_DATA_
   - passerelle (0.10.1) : la copie lit la valeur `LookoutExe` de la même clé (HKLM, admin pour l'écrire) et ouvre ce Lookout-là avec le jeton de l'Explorateur, donc **sans** droits admin, puis se ferme. Fichier absent, Explorateur absent ou élevé : elle s'affiche elle-même ;
   - une copie posée avant la 0.10.1 n'a pas cette valeur : un message le signale, « Mettre à jour la copie du Gestionnaire » (UAC, une seule fois).
 - **Récupération** si Vigie ne démarre plus via Ctrl+Maj+Échap : `Vigie.exe --set-taskmgr off`, ou dans un terminal admin `reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f`.
-- Instance unique (socle, mutex + tube nommé) : une deuxième instance ramène la fenêtre. Ignorée en mode test et juste après une élévation.
+- Instance unique (socle, mutex + tube nommé) : une deuxième instance ramène la fenêtre. Ignorée en mode test. Après une élévation, la nouvelle instance attend que l'ancienne se ferme (5 s au plus) et prend sa place.
 
 ### Code
 - Commentaires et textes en français. Apostrophe ’, guillemets « », espace fine insécable avant ; : ! ?.

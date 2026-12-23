@@ -324,7 +324,9 @@ impl App {
                         let nom = if g.count > 1 { format!("{} ×{}", g.name, g.count) } else { g.name.clone() };
                         let gn = socle::ui::trunc(ui, &nom, fb(13.0), p.text, x1 - 140.0 * k - (x0 + 28.0));
                         ui.painter().galley(pos2(x0 + 28.0, y + 15.0 * k - gn.size().y / 2.0), gn, p.text);
-                        let gr = socle::ui::trunc(ui, &g.reason, f(11.5), p.muted, x1 - 140.0 * k - (x0 + 28.0));
+                        let revenu = self.revenu(g.key);
+                        let raison = revenu.as_ref().map(|(x, _)| tr!("Revenu · {x}", x = x));
+                        let gr = socle::ui::trunc(ui, raison.as_ref().unwrap_or(&g.reason), f(11.5), p.muted, x1 - 140.0 * k - (x0 + 28.0));
                         ui.painter().galley(pos2(x0 + 28.0, y + 30.0 * k - gr.size().y / 2.0), gr, p.muted);
                         texte(ui, pos2(x1 - 112.0 * k, y + 15.0 * k), Align2::RIGHT_CENTER, &mo(g.ram), fb(13.0), p.text);
                         texte(ui, pos2(x1 - 112.0 * k, y + 30.0 * k), Align2::RIGHT_CENTER, if g.safe { tr!("sûr") } else { tr!("à décider") }, f(11.0), if g.safe { p.accent } else { p.muted });
@@ -339,6 +341,8 @@ impl App {
                                 acts.push(Action::Whitelist(g.rule.clone()));
                             }
                             let (lib, act) = match &g.fix {
+                                // la vraie cause se règle dans la vue Démarrage
+                                Fix::KillTree if revenu.as_ref().is_some_and(|r| r.1) => (tr!("Démarrage"), Action::SetView(crate::app::View::Startup)),
                                 Fix::KillTree => (tr!("Détail"), Action::Select(g.key)),
                                 Fix::WslShutdown => (tr!("Arrêter WSL"), Action::Clean(vec![g.key])),
                                 Fix::DockerStop(_) => ("docker stop", Action::Clean(vec![g.key])),
@@ -437,7 +441,21 @@ impl App {
         let rt = Rect::from_min_size(pos2(x0, y - tr_.size().y / 2.0), tr_.size());
         ui.painter().galley(rt.min, tr_, p.text);
         let jeux = &self.s.game_peaks;
-        ui.interact(rt, ui.id().with("jeux"), Sense::hover()).on_hover_ui(|ui| {
+        let rj = ui.interact(rt, ui.id().with("jeux"), Sense::click());
+        if !jeux.is_empty() {
+            rj.context_menu(|ui| {
+                ui.label(egui::RichText::new(tr!("Oublier")).size(12.0).color(p.muted));
+                let mut v: Vec<(&String, &crate::qol::GamePeak)> = jeux.iter().collect();
+                v.sort_by_key(|(_, g)| std::cmp::Reverse(g.seen));
+                for (cle, g) in v.into_iter().take(8) {
+                    if ui.button(format!("{} · {}", g.name, human_bytes(g.peak))).clicked() {
+                        acts.push(Action::OublierJeu(cle.clone()));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        rj.on_hover_ui(|ui| {
             if jeux.is_empty() {
                 ui.label(tr!("Les jeux lancés apparaissent ici"));
                 return;

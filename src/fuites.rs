@@ -318,6 +318,7 @@ mod tests {
             calme_secs: 0.0,
             io_ops: 0,
             clients: false,
+            fige: false,
         }
     }
 

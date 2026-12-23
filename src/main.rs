@@ -87,6 +87,8 @@ struct Runner {
     focus: bool,
     /// fenêtre entièrement couverte : heure du prochain coup d'œil (aucun événement ne le dit)
     guet: Option<Instant>,
+    /// « Toujours devant », tel qu'il est appliqué à la fenêtre
+    devant: bool,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
 }
 
@@ -138,6 +140,10 @@ impl Runner {
         if trace_images() {
             app.images += 1;
         }
+        if self.devant != app.s.devant && !socle::testmode::enabled() {
+            self.devant = app.s.devant;
+            gfx.window.set_window_level(if self.devant { winit::window::WindowLevel::AlwaysOnTop } else { winit::window::WindowLevel::Normal });
+        }
         gfx.egui.handle_platform_output(&gfx.window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         if gfx.surface.resize(w, h).is_err() {
@@ -186,8 +192,13 @@ impl Runner {
         if let Some(app) = self.app.as_mut() {
             if let Some(g) = &self.gfx {
                 let sz = g.window.inner_size().to_logical::<f32>(g.window.scale_factor());
-                if sz.width > 100.0 {
-                    app.s.window = Some((sz.width, sz.height));
+                // réduite : ni taille ni place ne veulent dire quelque chose ; agrandie : garder celles d'avant
+                if sz.width > 100.0 && !g.window.is_minimized().unwrap_or(false) {
+                    app.s.agrandie = g.window.is_maximized();
+                    if !app.s.agrandie {
+                        app.s.window = Some((sz.width, sz.height));
+                        app.s.place = g.window.outer_position().ok().map(|p| (p.x, p.y));
+                    }
                 }
             }
             app.s.save();
@@ -212,6 +223,17 @@ impl ApplicationHandler<UserEvent> for Runner {
             .with_window_icon(window_icon());
         // Règle n°0 : en test (--test-hors-ecran), fenêtre hors écran, sans focus, hors barre des tâches.
         let test = socle::testmode::enabled();
+        let attrs = match self.settings.as_ref().filter(|_| !test) {
+            Some(s) => {
+                let ecrans: Vec<(i32, i32, i32, i32)> = el.available_monitors().map(|m| (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32)).collect();
+                let attrs = attrs.with_maximized(s.agrandie);
+                match s.place.filter(|p| place_visible(*p, w as i32, &ecrans)) {
+                    Some((x, y)) => attrs.with_position(winit::dpi::PhysicalPosition::new(x, y)),
+                    None => attrs,
+                }
+            }
+            None => attrs,
+        };
         // socle v0.1.2 : invisible et sans focus à la création, puis `hide` (opacité 0, au fond de la pile, à l'écran pour rester dessinée)
         let attrs = if test { attrs.with_visible(false).with_active(false) } else { attrs };
         let window = Rc::new(el.create_window(attrs).expect("création de la fenêtre"));
@@ -404,6 +426,20 @@ impl ApplicationHandler<UserEvent> for Runner {
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         self.save();
     }
+}
+
+/// La barre de titre d'une fenêtre ouverte là serait-elle attrapable sur l'un des écrans ?
+fn place_visible((x, y): (i32, i32), largeur: i32, ecrans: &[(i32, i32, i32, i32)]) -> bool {
+    ecrans.iter().any(|&(ex, ey, l, h)| x + largeur - 120 > ex && x + 120 < ex + l && y >= ey - 12 && y + 60 < ey + h)
+}
+
+#[cfg(test)]
+#[test]
+fn fenetre_rouverte_sur_un_ecran_present() {
+    let deux = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+    assert!(place_visible((100, 100), 1280, &deux) && place_visible((2500, 50), 1280, &deux) && place_visible((-8, -8), 1280, &deux));
+    assert!(!place_visible((2500, 50), 1280, &deux[..1]), "deuxième écran débranché");
+    assert!(!place_visible((100, 1050), 1280, &deux) && !place_visible((-1250, 0), 1280, &deux) && !place_visible((-32000, -32000), 1280, &deux));
 }
 
 fn hwnd(w: &Window) -> Option<isize> {
@@ -960,6 +996,6 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = proxy.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), next_repaint: None, confirmee: false, focus: true, guet: None, proxy: proxy_app };
+    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), next_repaint: None, confirmee: false, focus: true, guet: None, devant: false, proxy: proxy_app };
     let _ = event_loop.run_app(&mut runner);
 }

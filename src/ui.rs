@@ -319,6 +319,10 @@ impl App {
         let before = self.filter.clone();
         // Autocomplétion floue (socle) : historique + noms, descriptions et ports en cours
         let r = socle::ui::autocomplete_field(ui, &p, id, &mut self.search_field, &self.search_ac, &mut self.filter, tr!("Nom, PID, :port"), largeur);
+        let bulle = r.response.clone();
+        if self.filter.is_empty() && !bulle.has_focus() {
+            bulle.on_hover_text("cpu>10 · ram>500 · projet:site");
+        }
         if self.filter != before {
             self.rows_dirty = true;
         }
@@ -396,6 +400,7 @@ impl App {
                 self.rows_dirty = true;
             }
             ui.checkbox(&mut self.s.details, tr!("Volet de détails"));
+            ui.checkbox(&mut self.s.devant, tr!("Toujours devant"));
             ui.checkbox(&mut self.s.confirm_kill, tr!("Confirmer avant de terminer"));
             ui.menu_button(tr!("Colonnes"), |ui| {
                 for c in Col::OPTIONAL {
@@ -564,11 +569,20 @@ impl App {
                     }
                     ui.label(RichText::new(txt).color(p.muted).size(12.0)).on_hover_text(plus);
                 }
+                if let Some((k, nom)) = self.tetu() {
+                    ui.label(RichText::new(tr!("{x} ne se ferme pas", x = nom)).color(p.live).size(12.0)).on_hover_text(tr!("Il attend peut-être une réponse"));
+                    if ui.small_button(tr!("Terminer")).clicked() {
+                        self.actions.push(Action::Kill(vec![k], false));
+                    }
+                }
                 self.toasts.ui(ui, &p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(snap) = &self.snap {
                         ui.label(RichText::new(format!("{:.0} ms", snap.cost_ms)).color(p.muted).size(12.0))
                             .on_hover_text(format!("{}\n{}", tr!("mesure {m} ms · image {i} ms", m = format!("{:.1}", snap.cost_ms), i = format!("{:.0}", self.last_frame_ms)), snap.parts));
+                    }
+                    if !self.a_reveiller.is_empty() && ui.small_button(tr!("{n} suspendu|{n} suspendus", n = self.a_reveiller.len())).on_hover_text(tr!("Tout réveiller")).clicked() {
+                        self.actions.push(Action::ToutReveiller);
                     }
                     if self.freeze {
                         icon_label(ui, Icon::Pause, tr!("ordre figé"), 12.0, p.live).on_hover_text(tr!("Souris sur la liste : les lignes ne bougent plus"));
@@ -775,13 +789,16 @@ impl App {
                     xe += w2 + 8.0;
                 }
                 if let Some(a) = &row.agg {
-                    if a.count > 1 && xe < name_right - 30.0 {
+                    if a.count > 1 && !pr.fige && xe < name_right - 30.0 {
                         let badge = format!("{}", a.count);
                         let bw = 12.0 + badge.len() as f32 * 7.0;
                         let br = Rect::from_min_size(pos2(xe, rect.center().y - 9.0), vec2(bw, 18.0));
                         ui.painter().rect_filled(br, chasse::cr(9.0), p.soft);
                         ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, FontId::proportional(11.0), p.muted);
                     }
+                }
+                if pr.fige && xe < name_right - 40.0 {
+                    text_left(ui, rect, xe, tr!("ne répond pas"), FontId::proportional(11.5), p.del, name_right - xe);
                 }
                 let membres = row.groupe.and_then(|g| self.groupes.get(&g));
                 // colonnes
@@ -810,7 +827,9 @@ impl App {
                             text_left(ui, rect, x0 + 14.0, &s.join(" "), FontId::monospace(11.5), p.accent, x1 - x0 - 16.0);
                         }
                         Col::Status => {
-                            let (s, c, icon) = if pr.suspended {
+                            let (s, c, icon) = if pr.fige {
+                                (tr!("Ne répond pas"), p.del, Some(Icon::Warning))
+                            } else if pr.suspended {
                                 (tr!("Suspendu"), p.del, Some(Icon::Pause))
                             } else if membres.map_or(ghosts.contains_key(&pr.key), |m| m.iter().any(|k| ghosts.contains_key(k))) {
                                 (tr!("Fantôme"), p.live, Some(Icon::Ghost))
@@ -1145,7 +1164,7 @@ impl App {
                     ui.label(RichText::new(v).size(12.0));
                     ui.end_row();
                 };
-                kv(ui, tr!("Statut"), if pr.suspended { tr!("Suspendu").into() } else if pr.window.is_some() { tr!("App (fenêtre)").into() } else { tr!("Arrière-plan").into() });
+                kv(ui, tr!("Statut"), if pr.fige { tr!("Ne répond pas").into() } else if pr.suspended { tr!("Suspendu").into() } else if pr.window.is_some() { tr!("App (fenêtre)").into() } else { tr!("Arrière-plan").into() });
                 if let Some(w) = &pr.window {
                     kv(ui, tr!("Fenêtre"), w.to_string());
                 }
@@ -1418,6 +1437,21 @@ impl App {
                     });
                 });
             }
+            Some(Confirm::Explorateur) => {
+                egui::Window::new(tr!("Redémarrer l’Explorateur ?")).id(egui::Id::new("explorateur")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(&ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(tr!("Ses fenêtres se ferment, les copies en cours s’arrêtent."));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(tr!("Redémarrer   Entrée")).color(p.on_accent).strong()).fill(p.accent)).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button(tr!("Annuler   Échap")).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            }
             Some(Confirm::Quitter) => {
                 let pj = self.projets_endormis();
                 egui::Window::new(tr!("{n} projet endormi|{n} projets endormis", n = pj.len())).id(egui::Id::new("quitter")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(&ctx, |ui| {
@@ -1540,6 +1574,7 @@ impl App {
                 }
             }
             (Some(true), Some(Confirm::Game)) => self.run_game_mode(),
+            (Some(true), Some(Confirm::Explorateur)) => self.spawn_job(crate::travail::Travail::Explorateur),
             (Some(false), _) => {}
             (None, c) => self.confirm = c,
             (Some(true), None) => {}
@@ -1632,6 +1667,8 @@ impl App {
                 for (k, v) in [
                     (tr!("Ctrl+K (ou Ctrl+P)"), tr!("Palette de commandes")),
                     (tr!("Ctrl+F ou taper"), tr!("Rechercher, floue (nom, PID, :port…) ; Tab complète, ↓ suggestions")),
+                    (tr!("cpu>10  ram>500  projet:x"), tr!("Filtrer la liste")),
+                    (tr!("Ctrl+K puis >"), tr!("Exécuter un programme")),
                     ("Ctrl+1 / 2 / 3 / 4 / 5 / 6", tr!("Processus / Chasseur / Performances / Démarrage / Surveillance / Ports (aussi Ctrl+Maj+P / F / G / D)")),
                     (tr!("↑ ↓ PgPréc PgSuiv Début Fin"), tr!("Naviguer (Maj : étendre la sélection)")),
                     ("← →", tr!("Replier / déplier (arbre)")),
@@ -1676,10 +1713,22 @@ impl App {
             Command::new("tree", tr!("Arbre / liste à plat")).group(tr!("Vue")).keys(self.touches("tree")).icon(Icon::Tree),
             Command::new("theme", tr!("Basculer clair / sombre")).group(tr!("Vue")).icon(if self.hab.sombre() { Icon::Sun } else { Icon::Moon }),
             Command::new("sample", tr!("Mesurer maintenant")).group(tr!("Système")).keys(self.touches("sample")).icon(Icon::Refresh),
+            Command::new("run", tr!("Exécuter…")).group(tr!("Système")).keys(">").icon(Icon::Terminal),
+            Command::new("explorateur", tr!("Redémarrer l’Explorateur")).group(tr!("Système")).icon(Icon::Refresh),
+            Command::new("devant", if self.s.devant { tr!("Ne plus rester devant") } else { tr!("Toujours devant") }).group(tr!("Système")).icon(Icon::Pin),
             Command::new("taskmgr", if self.taskmgr { tr!("Rendre Ctrl+Maj+Échap au Gestionnaire Windows") } else { tr!("Remplacer le Gestionnaire des tâches") }).group(tr!("Système")).icon(Icon::Settings),
             Command::new("help", tr!("Raccourcis clavier")).group(tr!("Aide")).keys("F1").icon(Icon::Keyboard),
             Command::new("raccourcis", tr!("Modifier les raccourcis")).group(tr!("Aide")).icon(Icon::Keyboard),
         ];
+        if self.taskmgr {
+            v.push(Command::new("taskmgr_windows", tr!("Ouvrir le Gestionnaire de Windows")).group(tr!("Système")).icon(Icon::Open));
+        }
+        if !self.a_reveiller.is_empty() {
+            v.insert(0, Command::new("tout_reveiller", tr!("Tout réveiller · {n} processus|Tout réveiller · {n} processus", n = self.a_reveiller.len())).group(tr!("Projets")).icon(Icon::Bolt));
+        }
+        if let Some(l) = self.palette.query().trim().strip_prefix('>').map(str::trim).filter(|l| !l.is_empty()) {
+            v.insert(0, Command::new("run_now", format!("> {l}")).group(tr!("Exécuter")).keys(tr!("Entrée")).icon(Icon::Terminal));
+        }
         if self.game_active {
             v.insert(0, Command::new("game_exit", tr!("Quitter le mode jeu")).group(tr!("Jeu")).icon(Icon::Gamepad));
         }
@@ -1801,6 +1850,17 @@ impl App {
             "sample" => Action::SampleNow,
             "taskmgr" => Action::TaskmgrToggle,
             "taskmgr_update" => Action::TaskmgrUpdate,
+            "taskmgr_windows" => Action::GestionnaireWindows,
+            "explorateur" => Action::Explorateur,
+            "tout_reveiller" => Action::ToutReveiller,
+            "devant" => {
+                self.s.devant = !self.s.devant;
+                return;
+            }
+            "run" => {
+                self.palette.open_with(">");
+                return;
+            }
             "help" => {
                 self.help = true;
                 return;
@@ -1848,8 +1908,10 @@ impl App {
         }
         let cmds = self.palette_commands();
         let p = self.pal;
+        let saisie = self.palette.query().trim().trim_start_matches('>').trim().to_string();
         if let Some(id) = self.palette.show(&ctx, &p, &cmds) {
-            self.run_command(&id);
+            // la ligne tapée n'est pas dans l'identifiant : il va dans les récents, sur le disque
+            if id == "run_now" { self.actions.push(Action::Executer(saisie)) } else { self.run_command(&id) }
         }
     }
 

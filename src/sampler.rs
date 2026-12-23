@@ -42,6 +42,8 @@ pub struct Proc {
     /// mémoire GPU partagée : prise dans la RAM
     pub gpu_part: u64,
     pub window: Option<Arc<str>>,
+    /// sa fenêtre ne répond plus (même avis que Windows quand il la grise)
+    pub fige: bool,
     pub ports: Arc<[Port]>,
     /// secondes depuis la dernière activité CPU notable
     pub idle_secs: f32,
@@ -293,7 +295,8 @@ fn run(rx: Receiver<Cmd>, mut interval: Duration, mut gpu: bool, out: impl Fn(Ar
                 gpu: pdhs.gpu.get(&r.pid).copied().unwrap_or(0.0),
                 gpu_mem: gm,
                 gpu_part: pdhs.gpu_part.get(&r.pid).copied().unwrap_or(0),
-                window: wins.get(&r.pid).map(|s| Arc::from(s.as_str())),
+                window: wins.get(&r.pid).map(|w| Arc::from(w.0.as_str())),
+                fige: wins.get(&r.pid).is_some_and(|w| w.1),
                 ports: ports.get(&r.pid).cloned().unwrap_or_else(|| empty_ports.clone()),
                 idle_secs: now.duration_since(last_active).as_secs_f32(),
                 age_secs: ((now_ft - r.create_time).max(0) as f64 / 1e7) as f32,

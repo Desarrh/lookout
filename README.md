@@ -22,16 +22,19 @@ cargo build --release
 target\release\Lookout.exe      (ou dist\Lookout.exe)
 ```
 
-Un seul exe (~10,6 Mo), sans installation. Une seule fenêtre : relancer Lookout ramène celle qui est ouverte.
+Un seul exe (~13 Mo), sans installation. Une seule fenêtre : relancer Lookout ramène celle qui est ouverte. Il se rouvre au même endroit, et peut rester « Toujours devant » (menu ⋯).
 
 ## Ce qu'il fait
 
 **Processus** — arbre parent/enfants ou liste à plat, tri par colonne, cellules colorées selon la charge.
-Colonnes : statut (App / Fond / Système / Suspendu / Fantôme), processeur, mémoire (privée, comme le Gestionnaire Windows),
+Colonnes : statut (App / Fond / Système / Suspendu / Fantôme / Ne répond pas), processeur, mémoire (privée, comme le Gestionnaire Windows),
 E/S (lectures et écritures), GPU, mémoire GPU, ports, threads, PID. Un nœud replié affiche le total de son arbre.
 Volet de détails : graphiques CPU/RAM du processus, chemin, ligne de commande, parent, ports (cliquer ouvre `http://localhost:port`).
 Menu clic droit : basculer vers la fenêtre, fermer proprement, terminer, terminer l'arborescence, suspendre, priorité,
 ouvrir l'emplacement (dans l'Explorateur s'il est installé dans `C:\Dev\explorateur`), copier, rechercher en ligne.
+Un programme prié de se fermer et toujours là 5 s après : « Terminer » est proposé en bas de la fenêtre.
+
+**Exécuter** — Ctrl+K puis `>` et une commande (`> notepad`). Aussi dans Ctrl+K : redémarrer l'Explorateur, ouvrir le Gestionnaire de Windows quand Lookout le remplace.
 
 **Chasseur de RAM** — affiche « X Go récupérables » et classe les coupables :
 serveurs de dev oubliés (node, python, cargo… qui écoutent sur un port), orphelins (terminal fermé), démons de build
@@ -39,6 +42,7 @@ serveurs de dev oubliés (node, python, cargo… qui écoutent sur un port), orp
 arbres lourds et inactifs, VM WSL (`wsl --shutdown`), **Docker** : conteneurs inactifs (`docker stop`) et Docker Desktop
 sans conteneur actif (quitte l'app et arrête sa VM). Docker n'est interrogé que s'il tourne, toutes les 20 s. Les cibles **sûres** sont pré-cochées ; « Nettoyer la sélection » montre la liste et demande confirmation.
 « Toujours ignorer » ajoute une règle à la liste blanche (`nom.exe` ou `nom.exe | fragment de ligne de commande`).
+Un fantôme revenu après un nettoyage dit ce qui le relance (démarrage de Windows, tâche planifiée, service).
 Jamais proposés : services, Windows, Lookout et ses parents, Claude Code / Claude, VS Code, Cursor, Steam, Discord.
 
 **Journal** (colonne « Avant de jouer ») — Go récupérés jour par jour sur 7 jours, coupable n°1, détail des dernières actions au survol
@@ -57,11 +61,11 @@ port (Entrée), ou Suppr directement. Fini les « EADDRINUSE ».
 **Sieste de projet** (V2) — le volet latéral liste les projets en cours sous `C:\Dev\X` (processus dont l'exe ou la ligne
 de commande est dans le dossier). Un clic **endort** tout le projet (processus suspendus et RAM libérée, rien n'est fermé),
 un autre le **réveille** instantanément. Jamais touchés : processus avec fenêtre (l'éditeur), Claude Code, Lookout et ses parents.
-Aussi dans la palette (« Endormir le projet … »).
+Aussi dans la palette (« Endormir le projet … »). « Tout réveiller » reprend tout ce que Lookout a suspendu, même après un redémarrage de Lookout.
 
 **Il te manque X Go pour ce jeu** (V3) — Lookout retient le pic de RAM de chaque jeu lancé depuis Steam, Epic, GOG, Riot, EA,
 Ubisoft, Xbox… (section « Jeux » du chasseur). Le mode « avant de jouer » affiche pour le dernier jeu « ça passe » ou
-« il te manque 1,4 Go » (pic + 10 % de marge − RAM disponible).
+« il te manque 1,4 Go » (pic + 10 % de marge − RAM disponible). Clic droit sur le nom du jeu : l'oublier.
 
 **Pourquoi ça tourne ?** — dans le volet de détails : la chaîne des processus parents (cliquables), ce qui l’a lancé (service, tâche planifiée,
 démarrage de Windows, terminal, éditeur, agent IA, Docker), le projet, la branche git, l’outil et le dossier de travail.
@@ -107,7 +111,7 @@ La colonne montre aussi, pour le dernier jeu suivi, le besoin (pic + 10 %) face 
 | | |
 |---|---|
 | Ctrl+K (ou Ctrl+P) | Palette de commandes floue (« jeu », « admin », nom d'un processus…) |
-| Taper / Ctrl+F | Recherche floue (accents, initiales, fautes) : nom, description, PID, titre, ligne de commande, `:3000` = qui écoute sur ce port. Suggestions (↓), Tab complète, historique |
+| Taper / Ctrl+F | Recherche floue (accents, initiales, fautes) : nom, description, PID, titre, ligne de commande, `:3000` = qui écoute sur ce port, `cpu>10`, `ram>500` (Mo, ou `2go`), `gpu>5`, `projet:site`. Suggestions (↓), Tab complète, historique |
 | Ctrl+1 / 2 / 3 / 4 / 5 / 6 (ou Ctrl+Maj+P / F / G / D) | Processus / Chasseur / Performances / Démarrage / Surveillance / Ports — marche en AZERTY |
 | ↑ ↓ PgPréc PgSuiv Début Fin (+Maj) | Naviguer (étendre la sélection) ; ← → replier / déplier |
 | Entrée | Basculer vers la fenêtre |
@@ -176,7 +180,7 @@ Réglages et liste blanche : `%APPDATA%\Lookout\settings.json`. Plantages : `%AP
 - **Une seule lecture noyau** (`NtQuerySystemInformation`) pour tous les processus : CPU, mémoire, E/S, threads, état suspendu —
   comme System Informer. Chemins et lignes de commande lus une fois par processus et mis en cache.
 - **Aucun polling inutile** : un thread mesure à l'intervalle choisi puis dort sur un canal ; l'interface ne redessine qu'à réception
-  d'une mesure ou d'une action. Fenêtre réduite, ou jeu / vidéo en plein écran sur le même écran → une mesure toutes les 10 s, sans compteurs GPU, disque ni réseau, et aucune image. Sur un autre écran que le jeu : toutes les 2 s.
+  d'une mesure ou d'une action. Fenêtre réduite, ou jeu / vidéo en plein écran sur le même écran → une mesure toutes les 10 s, sans compteurs GPU, disque ni réseau, et aucune image. Fenêtre entièrement couverte : pareil. Sur un autre écran que le jeu, ou quand tu es dans une autre fenêtre : toutes les 2 s.
 - **Rendu CPU** (egui + softbuffer, pas de contexte GPU) : pas de ~150 Mo de pilote, et Lookout ne réveille jamais la carte graphique pendant un jeu.
 - GPU / disque / réseau via une seule requête PDH. Ports via IP Helper (~0,5 ms).
 
@@ -211,6 +215,7 @@ Lookout is a very light Windows task manager written in Rust, with a built-in **
 - **Updates:** a "vX.Y.Z" pill appears in the top bar when a newer version exists (one click installs and restarts); the new version is tried first and the old one comes back if it crashes.
 - **Why is it running?** The details pane shows what started a process (service, scheduled task, terminal, editor, AI agent…), its parents, project, git branch, and dev tool.
 - **Ports (Ctrl+6):** dev servers with their project, framework, age, orphan status, and a warning when one listens on 0.0.0.0. Servers Lookout ended can be restarted with the same command and folder; the old terminal's environment variables are not restored.
+- **Run, wake, forget:** press Ctrl+K and type `> notepad` to run something, restart Explorer, open the Windows Task Manager, or wake everything Lookout suspended. Filter the list with `cpu>10`, `ram>500`, or `project:site`.
 - **Efficiency mode:** right-click a process, or save a rule for a program. Never applied to protected processes or AI agents.
 - **Video memory:** dedicated and shared graphs, an alert when the card spills into RAM, and "you are X GB short" before you play.
 - **Group by program:** one line per program, like Windows 11.

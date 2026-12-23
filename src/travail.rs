@@ -69,6 +69,12 @@ pub enum Travail {
     Veille(Vec<Cible>),
     /// endormir ou réveiller un projet (nom, processus)
     Sieste(String, Vec<Key>, bool),
+    /// reprendre tout ce que Lookout a suspendu
+    Reveiller(Vec<Key>),
+    /// ouvrir un programme (« Exécuter… »)
+    Executer(String),
+    /// redémarrer l'Explorateur de Windows
+    Explorateur,
 }
 
 /// Résultat renvoyé à l'interface.
@@ -174,7 +180,34 @@ pub fn suspendre(keys: &[Key], on: bool) -> (Vec<Key>, Vec<String>) {
             Err(e) => errs.push(e),
         }
     }
+    noter_figes(&now, &faits, on);
     (faits, errs)
+}
+
+fn fichier_figes() -> Option<std::path::PathBuf> {
+    Settings::dir().map(|d| d.join("suspendus.json"))
+}
+
+/// Processus que Lookout a suspendus, d'une session à l'autre (certains ont pu être repris ou fermés).
+pub fn figes() -> std::collections::HashSet<Key> {
+    let v: Vec<(u32, i64)> = fichier_figes().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    v.into_iter().map(|(pid, ctime)| Key { pid, ctime }).collect()
+}
+
+/// Tient la liste à jour ; `avant` : ceux qui étaient suspendus juste avant l'action.
+fn noter_figes(avant: &std::collections::HashSet<(u32, i64)>, faits: &[Key], on: bool) {
+    static VERROU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _v = VERROU.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = fichier_figes() else { return };
+    let mut l: Vec<(u32, i64)> = figes().into_iter().map(|k| (k.pid, k.ctime)).filter(|k| avant.contains(k)).collect();
+    let faits = faits.iter().map(|k| (k.pid, k.ctime));
+    if on { l.extend(faits) } else { l.retain(|k| !faits.clone().any(|f| f == *k)) }
+    if l.is_empty() {
+        let _ = std::fs::remove_file(p);
+    } else {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = socle::paths::write_atomic(&p, &serde_json::to_vec(&l).unwrap_or_default());
+    }
 }
 
 /// Endort un projet : processus suspendus, mémoire libérée. Renvoie (suspendus, octets, erreurs, journal).
@@ -238,6 +271,19 @@ pub fn executer(t: Travail) -> Fini {
             let n = reveil(&keys);
             Fini { message: tr!("Projet « {x} » réveillé : {n} processus|Projet « {x} » réveillé : {n} processus", x = nom, n = n), ..Default::default() }
         }
+        Travail::Reveiller(keys) => {
+            let n = reveil(&keys);
+            Fini { message: tr!("{n} processus réveillé|{n} processus réveillés", n = n), ..Default::default() }
+        }
+        // réussi : la fenêtre ouverte le dit mieux qu'un message
+        Travail::Executer(l) => match sys::executer(&l) {
+            Ok(()) => Fini::default(),
+            Err(e) => Fini { message: e, erreur: true, ..Default::default() },
+        },
+        Travail::Explorateur => match sys::relancer_explorateur() {
+            Ok(()) => Fini { message: tr!("Explorateur redémarré").into(), ..Default::default() },
+            Err(e) => Fini { message: tr!("Explorateur : {e}", e = e), erreur: true, ..Default::default() },
+        },
         Travail::ListeDemarrage => Fini { demarrage: Some(crate::startup::list()), ..Default::default() },
         Travail::Nettoyer(liste) => {
             let (n, freed, errs, journal) = chasser(&liste);

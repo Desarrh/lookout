@@ -131,6 +131,8 @@ pub fn journal() -> Vec<crate::journal::Rec> {
     vec![
         rec(90_000, "python.exe", 210, "python manage.py runserver 8080", r"D:\Projects\book-club", 8080),
         rec(2_700, "node.exe", 640, r"node node_modules\next\dist\bin\next dev", r"D:\Projects\travel-blog", 3001),
+        // chassé il y a deux jours, revenu depuis tout seul
+        crate::journal::Rec { t: crate::journal::now() - 172_800, what: "chassé".into(), name: "chatapp.exe".into(), bytes: 230 * MB, relance: None },
     ]
 }
 
@@ -167,6 +169,7 @@ pub fn proc_vide(pid: u32, nom: &str) -> Proc {
         calme_secs: 0.0,
         io_ops: 0,
         clients: false,
+        fige: false,
     }
 }
 
@@ -233,6 +236,7 @@ fn snapshot(t: u64) -> Snapshot {
                 calme_secs: idle,
                 io_ops: 0,
                 clients: false,
+                fige: false,
             }
         })
         .collect();

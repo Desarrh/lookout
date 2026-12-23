@@ -95,6 +95,12 @@ fn phrase(o: &Origine) -> String {
 }
 
 impl App {
+    /// Ce qui relance un fantôme déjà nettoyé : une entrée de démarrage, une tâche ou un service.
+    pub fn revenu(&self, k: Key) -> Option<(String, bool)> {
+        let o = self.revenus.contains(&k).then(|| self.origines.lire(k)).flatten()?;
+        matches!(o.source, Source::Demarrage | Source::TachePlanifiee | Source::Service).then(|| (phrase(&o), o.source == Source::Demarrage))
+    }
+
     /// Demande les origines utiles à ce qui est affiché. Rien à faire la plupart du temps.
     pub fn suivre_origines(&mut self) {
         self.origines.recevoir();
@@ -105,6 +111,10 @@ impl App {
             self.origines.demander(snap.procs.iter().filter(|p| p.key.pid > 4 && p.ports.iter().any(|x| x.tcp)).map(|p| p.key), neuf, &ctx);
         }
         self.origines.ports_ouverts = ports && self.snap.is_some();
+        // fantômes revenus après un nettoyage : qui les relance ?
+        if self.s.view == crate::app::View::Hunter {
+            self.origines.demander(self.revenus.iter().copied(), false, &ctx);
+        }
         let volet = self.cursor.filter(|k| self.s.view == crate::app::View::Procs && self.s.details && self.proc(*k).is_some());
         if volet != self.origines.volet {
             self.origines.volet = volet;

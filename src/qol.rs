@@ -225,6 +225,58 @@ pub fn ancestors(start: Option<Key>, parent: impl Fn(Key) -> Option<Key>) -> Has
     out
 }
 
+// ---------- Filtres de la recherche ----------
+/// Mot de la recherche qui filtre au lieu de chercher un nom.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Filtre {
+    /// au moins, au plus (`>` ou `<`) ; mémoire en Mo sauf unité écrite
+    Mesure(Metric, bool, f64),
+    Projet(String),
+    /// commencé mais pas fini (`cpu>`) : ne cache rien
+    Incomplet,
+}
+
+/// `cpu>10`, `ram>500`, `ram>2go`, `gpu<5`, `projet:site`.
+pub fn filtre(mot: &str) -> Option<Filtre> {
+    if let Some(x) = ["projet:", "project:"].iter().find_map(|p| mot.strip_prefix(p)) {
+        return Some(if x.is_empty() { Filtre::Incomplet } else { Filtre::Projet(x.to_lowercase()) });
+    }
+    let i = mot.find(['>', '<'])?;
+    let m = match &mot[..i] {
+        "cpu" => Metric::Cpu,
+        "ram" | "mem" => Metric::Mem,
+        "gpu" => Metric::Gpu,
+        _ => return None,
+    };
+    let v = mot[i + 1..].trim_start_matches('=').replace(',', ".");
+    let (nombre, unite) = v.split_at(v.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(v.len()));
+    let Ok(n) = nombre.parse::<f64>() else { return Some(Filtre::Incomplet) };
+    let n = match (m, unite) {
+        (Metric::Mem, "g" | "go" | "gb") => n * (1u64 << 30) as f64,
+        (Metric::Mem, _) => n * (1u64 << 20) as f64,
+        _ => n,
+    };
+    Some(Filtre::Mesure(m, mot.as_bytes()[i] == b'>', n))
+}
+
+impl Filtre {
+    pub fn garde(&self, p: &Proc, projet: Option<&str>) -> bool {
+        match self {
+            Filtre::Incomplet => true,
+            Filtre::Projet(x) => projet.is_some_and(|n| n.to_lowercase().contains(x)),
+            Filtre::Mesure(m, plus, n) => {
+                let v = match m {
+                    Metric::Cpu => p.cpu as f64,
+                    Metric::Gpu => p.gpu as f64,
+                    Metric::Disk => p.disk,
+                    Metric::Mem => p.mem as f64,
+                };
+                if *plus { v >= *n } else { v <= *n }
+            }
+        }
+    }
+}
+
 // ---------- V3 : pic de RAM des jeux ----------
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
@@ -380,6 +432,20 @@ mod tests {
         assert!(find_game(&m, r"J:\SteamLibrary\steamapps\common\Cyberpunk").is_none());
     }
 
+    #[test]
+    fn filtres_de_recherche() {
+        assert_eq!(filtre("cpu>10"), Some(Filtre::Mesure(Metric::Cpu, true, 10.0)));
+        assert_eq!(filtre("ram>1,5go"), Some(Filtre::Mesure(Metric::Mem, true, 1.5 * (1u64 << 30) as f64)));
+        assert_eq!(filtre("mem<=500"), Some(Filtre::Mesure(Metric::Mem, false, 500.0 * (1u64 << 20) as f64)));
+        assert_eq!((filtre("cpu>"), filtre("projet:")), (Some(Filtre::Incomplet), Some(Filtre::Incomplet)));
+        assert_eq!((filtre("node"), filtre(":3000"), filtre("a>b")), (None, None, None));
+        let mut p = crate::demo::proc_vide(8, "node.exe");
+        (p.cpu, p.mem) = (12.0, 600 << 20);
+        let g = |f: &str, projet| filtre(f).unwrap().garde(&p, projet);
+        assert!(g("cpu>10", None) && g("ram>500", None) && !g("ram<500", None) && !g("gpu>1", None));
+        assert!(g("projet:sit", Some("Recipe-Site")) && !g("projet:sit", Some("autre")) && !g("projet:sit", None));
+    }
+
     /// Le nom lisible remplace celui de l'exe dès qu'il est connu.
     #[test]
     fn nom_du_jeu_appris_apres_coup() {
@@ -452,6 +518,23 @@ mod sieste_tests {
         app.apply_actions();
         app.wait_jobs(std::time::Duration::from_secs(10));
         assert!(!suspended(pid), "node devrait être réveillé");
+        // « Tout réveiller » : noté sur disque, retrouvé par un Lookout rouvert, oublié une fois réveillé
+        let fige = |pid: u32| crate::travail::figes().iter().any(|k| k.pid == pid);
+        assert!(!fige(pid));
+        let k = app.snap.as_ref().unwrap().procs.iter().find(|p| p.key.pid == pid).unwrap().key;
+        app.apply(Action::Suspend(vec![k], true));
+        app.wait_jobs(std::time::Duration::from_secs(10));
+        assert!(suspended(pid) && fige(pid));
+        let mut neuf = App::new(&ctx, Settings::default());
+        let t0 = std::time::Instant::now();
+        while !neuf.a_reveiller.contains(&k) && t0.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            neuf.tick();
+        }
+        assert_eq!(neuf.a_reveiller, [k], "seulement ce que Lookout a suspendu");
+        neuf.apply(Action::ToutReveiller);
+        neuf.wait_jobs(std::time::Duration::from_secs(10));
+        assert!(!suspended(pid) && !fige(pid));
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_file(js);
@@ -535,6 +618,7 @@ mod famille_tests {
             calme_secs: 0.0,
             io_ops: 0,
             clients: false,
+            fige: false,
         }
     }
 

@@ -87,6 +87,11 @@ pub struct Settings {
     pub confirm_kill: bool,
     pub whitelist: Vec<String>,
     pub window: Option<(f32, f32)>,
+    /// coin haut gauche de la fenêtre, en pixels (rouverte au même endroit, sur le même écran)
+    pub place: Option<(i32, i32)>,
+    pub agrandie: bool,
+    /// toujours devant les autres fenêtres
+    pub devant: bool,
     pub side_w: f32,
     pub game_kill: bool,
     pub game_purge: bool,
@@ -149,6 +154,9 @@ impl Default for Settings {
             confirm_kill: true,
             whitelist: Vec::new(),
             window: None,
+            place: None,
+            agrandie: false,
+            devant: false,
             side_w: 210.0,
             game_kill: true,
             game_purge: true,
@@ -314,6 +322,8 @@ pub enum Confirm {
     Clean(Vec<Key>),
     /// mode jeu (il termine les fantômes sûrs) : même règle
     Game,
+    /// redémarrer l'Explorateur : ses fenêtres et ses copies s'arrêtent
+    Explorateur,
 }
 
 
@@ -349,6 +359,16 @@ pub enum Action {
     /// V2 : endormir / réveiller un projet (dossier)
     SleepProject(String),
     WakeProject(String),
+    /// reprendre tout ce que Lookout a suspendu
+    ToutReveiller,
+    /// ouvrir un programme (« Exécuter… »)
+    Executer(String),
+    /// demande avant, si l'Explorateur tourne
+    Explorateur,
+    /// le vrai Gestionnaire des tâches, quand Lookout le remplace
+    GestionnaireWindows,
+    /// oublier le pic d'un jeu (clé : nom de l'exe)
+    OublierJeu(String),
     StartupToggle(usize, bool),
     StartupRefresh,
     /// surveillance : ne plus signaler cette appli (nom d'exe)
@@ -484,7 +504,15 @@ pub struct App {
     docker_tx: std::sync::mpsc::Sender<bool>,
     docker_on: bool,
     /// projet de chaque processus, déjà calculé
-    projets_lus: crate::qol::Memoire,
+    pub projets_lus: crate::qol::Memoire,
+    /// « Fermer proprement » demandé : processus, nom, quand
+    fermetures: Vec<(Key, String, std::time::Instant)>,
+    /// suspendus par Lookout et toujours suspendus
+    pub a_reveiller: Vec<Key>,
+    /// nombre de suspendus à la dernière mesure : la liste ci-dessus n'est relue que s'il change
+    nb_suspendus: Option<usize>,
+    /// fantômes déjà nettoyés ces 7 derniers jours, revenus depuis
+    pub revenus: HashSet<Key>,
     /// l'utilisateur est dans une autre fenêtre
     discret: bool,
     udp: bool,
@@ -669,6 +697,10 @@ impl App {
             docker_tx,
             docker_on: false,
             projets_lus: Default::default(),
+            fermetures: Vec::new(),
+            a_reveiller: Vec::new(),
+            nb_suspendus: None,
+            revenus: HashSet::new(),
             discret: false,
             udp: false,
             journal: if crate::demo::enabled() { crate::demo::journal() } else { crate::journal::load(30) },
@@ -884,6 +916,13 @@ impl App {
         let containers = if docker_on { self.docker.lock().map(|d| d.containers.clone()).unwrap_or_default() } else { Vec::new() };
         let cx = hunter::Context { session: self.session, self_pid: self.self_pid, whitelist: &self.s.whitelist, docker: &containers };
         self.ghosts = hunter::hunt(&snap, &cx);
+        self.revenus = self.ghosts.iter().filter(|g| self.deja_chasse(g)).map(|g| g.key).collect();
+        let nb = snap.procs.iter().filter(|p| p.suspended).count();
+        if self.nb_suspendus.replace(nb) != Some(nb) {
+            let figes = if nb == 0 { HashSet::new() } else { crate::travail::figes() };
+            self.a_reveiller = snap.procs.iter().filter(|p| p.suspended && figes.contains(&p.key)).map(|p| p.key).collect();
+        }
+        self.fermetures.retain(|(k, _, t)| t.elapsed() < Duration::from_secs(60) && self.by_key.contains_key(k));
         // un choix tient tant que le processus vit, même s'il sort un moment de la liste
         let alive: HashSet<Key> = self.ghosts.iter().map(|g| g.key).collect();
         self.checked.retain(|k, _| alive.contains(k) || self.by_key.contains_key(k));
@@ -984,6 +1023,19 @@ impl App {
         self.rows_dirty = true;
     }
 
+    /// Nettoyé il y a moins de 7 jours, et relancé depuis ?
+    fn deja_chasse(&self, g: &Ghost) -> bool {
+        const DE_1601_A_1970: i64 = 11_644_473_600;
+        let ne = (g.key.ctime / 10_000_000 - DE_1601_A_1970).max(0) as u64;
+        let limite = crate::journal::now().saturating_sub(7 * 86_400);
+        self.journal.iter().any(|r| r.t > limite && r.t < ne && (r.what == "chassé" || r.what == "tué") && r.name.eq_ignore_ascii_case(&g.name))
+    }
+
+    /// Prié de se fermer il y a plus de 5 s, et toujours là avec sa fenêtre.
+    pub fn tetu(&self) -> Option<(Key, String)> {
+        self.fermetures.iter().find(|(k, _, t)| t.elapsed() > Duration::from_secs(5) && self.proc(*k).is_some_and(|p| p.window.is_some())).map(|(k, n, _)| (*k, n.clone()))
+    }
+
     /// Peut-on mettre ce processus en efficacité ? Jamais un processus protégé, système ou un agent IA.
     pub fn eco_permis(&self, p: &Proc, intouchables: &HashSet<Key>) -> bool {
         p.session == self.session && !crate::alertes::protege(p, intouchables)
@@ -1078,6 +1130,15 @@ impl App {
         }
         let lower = &self.lower;
         let by_key = &self.by_key;
+        // « cpu>10 », « projet:x » filtrent ; les autres mots cherchent
+        let (mut filtres, mut mots) = (Vec::new(), Vec::new());
+        for w in q.split_whitespace() {
+            match crate::qol::filtre(w) {
+                Some(f) => filtres.push(f),
+                None => mots.push(w),
+            }
+        }
+        let projets_lus = &self.projets_lus;
         let low = |p: &Proc| by_key.get(&p.key).and_then(|&i| lower.get(i));
         let matches = |p: &Proc| -> bool {
             if q.is_empty() {
@@ -1086,8 +1147,11 @@ impl App {
             if let Some(port) = q.strip_prefix(':') {
                 return p.ports.iter().any(|x| x.port.to_string().starts_with(port));
             }
+            if !filtres.iter().all(|f| f.garde(p, projets_lus.get(&p.key).and_then(|x| x.as_ref()).map(|x| x.0.as_str()))) {
+                return false;
+            }
             let Some(l) = low(p) else { return false };
-            q.split_whitespace().all(|w| {
+            mots.iter().all(|&w| {
                 socle::fuzzy::score(&l.name, w).is_some()
                     || (!l.desc.is_empty() && (socle::fuzzy::score(&l.desc, w).is_some() || l.desc.contains(w)))
                     || p.key.pid.to_string() == w
@@ -1116,7 +1180,7 @@ impl App {
                     Col::Pid => p.key.pid as f64,
                     Col::Threads => p.threads as f64,
                     Col::Ports => p.ports.len() as f64,
-                    Col::Status => (p.suspended as u8 * 2 + p.window.is_some() as u8) as f64,
+                    Col::Status => (p.fige as u8 * 4 + p.suspended as u8 * 2 + p.window.is_some() as u8) as f64,
                     Col::Name => 0.0,
                 }
             };
@@ -1357,7 +1421,7 @@ impl App {
         v.join(", ")
     }
 
-    fn apply(&mut self, a: Action) {
+    pub fn apply(&mut self, a: Action) {
         match a {
             Action::Kill(keys, tree) => {
                 if keys.is_empty() {
@@ -1382,7 +1446,13 @@ impl App {
                 let (mut n, mut err) = (0, None);
                 for k in &keys {
                     match sys::close_gracefully(k.pid, k.ctime) {
-                        Ok(oui) => n += oui as usize,
+                        Ok(oui) => {
+                            n += oui as usize;
+                            if let Some(p) = self.proc(*k).filter(|_| oui) {
+                                let nom = p.name.to_string();
+                                self.fermetures.push((*k, nom, std::time::Instant::now()));
+                            }
+                        }
                         Err(e) => err = Some(e),
                     }
                 }
@@ -1543,6 +1613,24 @@ impl App {
             Action::WakeProject(dir) => {
                 let Some(pr) = self.projet(&dir) else { return };
                 self.spawn_job(crate::travail::Travail::Sieste(pr.name, pr.keys, false));
+            }
+            Action::ToutReveiller => self.spawn_job(crate::travail::Travail::Reveiller(self.a_reveiller.clone())),
+            Action::Executer(l) => self.spawn_job(crate::travail::Travail::Executer(l)),
+            Action::Explorateur => {
+                if sys::bureau_present() {
+                    self.confirm = Some(Confirm::Explorateur);
+                } else {
+                    self.spawn_job(crate::travail::Travail::Explorateur);
+                }
+            }
+            Action::GestionnaireWindows => {
+                if let Err(e) = sys::gestionnaire_windows() {
+                    self.toast(e, true);
+                }
+            }
+            Action::OublierJeu(cle) => {
+                self.s.game_peaks.remove(&cle);
+                self.s.save();
             }
             Action::StartupToggle(i, on) => {
                 if let Some(e) = self.startup.as_ref().and_then(|v| v.get(i)).cloned() {
@@ -2104,6 +2192,7 @@ mod tests {
                 calme_secs: 0.0,
                 io_ops: 0,
                 clients: false,
+                fige: false,
             })
             .collect();
         app.on_snapshot(Arc::new(Snapshot { partiel: false, procs, totals: Totals::default(), cost_ms: 0.0, ncpu: 8, parts: String::new(), fullscreen: false }));

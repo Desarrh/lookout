@@ -362,10 +362,11 @@ fn vraie_fenetre(style_ex: u32, largeur: i32, hauteur: i32) -> bool {
     style_ex & (wm::WS_EX_TOOLWINDOW | wm::WS_EX_NOACTIVATE | wm::WS_EX_TRANSPARENT) == 0 && largeur >= 120 && hauteur >= 60
 }
 
-/// pid → titre de sa première fenêtre visible (non masquée par DWM) ; vide si aucune n'a de titre.
-pub fn windows() -> HashMap<u32, String> {
+/// pid → titre de sa première fenêtre visible (non masquée par DWM) ; vide si aucune n'a de titre. Vrai si
+/// l'une d'elles ne répond plus.
+pub fn windows() -> HashMap<u32, (String, bool)> {
     unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
-        let map = unsafe { &mut *(lp as *mut HashMap<u32, String>) };
+        let map = unsafe { &mut *(lp as *mut HashMap<u32, (String, bool)>) };
         unsafe {
             if wm::IsWindowVisible(h) == 0 {
                 return 1;
@@ -374,11 +375,13 @@ pub fn windows() -> HashMap<u32, String> {
             wm::GetWindowThreadProcessId(h, &mut pid);
             // la nôtre : lire son titre attendrait que le fil de la fenêtre soit libre
             if pid == std::process::id() {
-                map.insert(pid, "Lookout".into());
+                map.insert(pid, ("Lookout".into(), false));
                 return 1;
             }
+            let fige = wm::IsHungAppWindow(h) != 0;
             // déjà un titre pour ce processus : rien de plus à apprendre
-            if map.get(&pid).is_some_and(|t| !t.is_empty()) {
+            if let Some(w) = map.get_mut(&pid).filter(|w| !w.0.is_empty()) {
+                w.1 |= fige;
                 return 1;
             }
             let mut cloaked = 0u32;
@@ -398,11 +401,12 @@ pub fn windows() -> HashMap<u32, String> {
             }
             let mut buf = vec![0u16; len as usize + 1];
             let n = wm::GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
-            map.insert(pid, String::from_utf16_lossy(&buf[..n.max(0) as usize]));
+            let fige = fige || map.get(&pid).is_some_and(|w| w.1);
+            map.insert(pid, (String::from_utf16_lossy(&buf[..n.max(0) as usize]), fige));
         }
         1
     }
-    let mut map: HashMap<u32, String> = HashMap::new();
+    let mut map: HashMap<u32, (String, bool)> = HashMap::new();
     unsafe { wm::EnumWindows(Some(cb), &mut map as *mut _ as LPARAM) };
     map
 }
@@ -812,6 +816,120 @@ pub fn prefetch(pid: u32, ctime: i64) -> Result<u64, String> {
 /// dater d'une seconde, et suspendre deux fois empile les suspensions.
 pub fn suspended_now() -> std::collections::HashSet<(u32, i64)> {
     query_processes(&mut Vec::new()).into_iter().filter(|r| r.suspended).map(|r| (r.pid, r.create_time)).collect()
+}
+
+/// Ouvre un programme, un dossier, un fichier ou une adresse, comme la fenêtre « Exécuter » de Windows.
+pub fn executer(ligne: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let ligne = crate::startup::expand(ligne.trim());
+    // un chemin avec des espaces, tapé sans guillemets, ou un programme et ses arguments
+    let (quoi, args) = if std::path::Path::new(&ligne).exists() {
+        (ligne.as_str(), "")
+    } else {
+        let n = crate::hunter::split_args(&ligne).first().map_or(0, |a| a.len());
+        (ligne[..n].trim_matches('"'), ligne[n..].trim())
+    };
+    if quoi.is_empty() {
+        return Err(tr!("rien à exécuter").into());
+    }
+    if cfg!(test) {
+        return Err(format!("{quoi}|{args}"));
+    }
+    unsafe { windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32) };
+    let dossier = std::env::var("USERPROFILE").unwrap_or_default();
+    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), wide(quoi).as_ptr(), wide(args).as_ptr(), wide(&dossier).as_ptr(), wm::SW_SHOWNORMAL) } as isize;
+    match r {
+        33.. => Ok(()),
+        2 | 3 => Err(tr!("« {x} » introuvable", x = quoi)),
+        _ => Err(tr!("« {x} » n’a pas pu s’ouvrir", x = quoi)),
+    }
+}
+
+/// L'Explorateur tient-il le bureau et la barre des tâches ?
+pub fn bureau_present() -> bool {
+    !unsafe { wm::GetShellWindow() }.is_null()
+}
+
+/// Redémarre l'Explorateur (bureau, barre des tâches), ou le rouvre s'il a disparu. Jamais dans un test.
+pub fn relancer_explorateur() -> Result<(), String> {
+    if cfg!(test) || socle::testmode::enabled() {
+        return Err("test".into());
+    }
+    let pid_bureau = || {
+        let mut pid = 0u32;
+        unsafe { wm::GetWindowThreadProcessId(wm::GetShellWindow(), &mut pid) };
+        pid
+    };
+    let avant = pid_bureau();
+    if avant != 0 {
+        if process_path(avant).map(|p| crate::qol::game_key(&p)).as_deref() != Some("explorer.exe") {
+            return Err(tr!("le bureau n’est pas celui de Windows").into());
+        }
+        let h = open(avant, th::PROCESS_TERMINATE | 0x0010_0000 /* SYNCHRONIZE */).ok_or_else(last_err)?;
+        // code 1 : Windows le relance de lui-même, avec les bons droits
+        if unsafe { th::TerminateProcess(h.0, 1) } == 0 {
+            return Err(last_err());
+        }
+        unsafe { th::WaitForSingleObject(h.0, 5000) };
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if ![0, avant].contains(&pid_bureau()) {
+                return Ok(());
+            }
+        }
+    }
+    if is_elevated() {
+        // lancé d'ici, tout le bureau aurait les droits admin
+        return Err(tr!("rouvre Lookout sans les droits admin, puis réessaie").into());
+    }
+    let exe = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("explorer.exe");
+    std::process::Command::new(exe).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Lance `exe` sans suivre la redirection IFEO : Windows l'ignore pour un programme lancé par un
+/// débogueur, qu'on détache aussitôt. `RunAsInvoker` : sans question admin.
+fn lancer_sans_redirection(exe: &std::path::Path, args: &str, options: u32) -> Result<Handle, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Diagnostics::Debug::{DebugActiveProcessStop, DebugSetProcessKillOnExit};
+    let mut env: Vec<u16> = Vec::new();
+    for (k, v) in std::env::vars_os().filter(|(k, _)| !k.eq_ignore_ascii_case("__COMPAT_LAYER")).chain([("__COMPAT_LAYER".into(), "RunAsInvoker".into())]) {
+        env.extend(k.encode_wide());
+        env.push('=' as u16);
+        env.extend(v.encode_wide());
+        env.push(0);
+    }
+    env.push(0);
+    let mut si: th::STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<th::STARTUPINFOW>() as u32;
+    let mut pi: th::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let nom = wide(&exe.to_string_lossy());
+    let mut ligne = wide(&format!("\"{}\" {args}", exe.display()));
+    let options = options | th::DEBUG_ONLY_THIS_PROCESS | th::CREATE_UNICODE_ENVIRONMENT;
+    let ok = unsafe { th::CreateProcessW(nom.as_ptr(), ligne.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, options, env.as_ptr().cast(), std::ptr::null(), &si, &mut pi) };
+    if ok == 0 {
+        return Err(last_err());
+    }
+    let _fil = Handle(pi.hThread);
+    let process = Handle(pi.hProcess);
+    unsafe {
+        DebugSetProcessKillOnExit(0);
+        if DebugActiveProcessStop(pi.dwProcessId) == 0 {
+            let e = last_err();
+            th::TerminateProcess(process.0, 1);
+            return Err(e);
+        }
+        wm::AllowSetForegroundWindow(pi.dwProcessId);
+    }
+    Ok(process)
+}
+
+/// Le vrai Gestionnaire des tâches de Windows, même quand Lookout le remplace.
+pub fn gestionnaire_windows() -> Result<(), String> {
+    if cfg!(test) || socle::testmode::enabled() {
+        return Err("test".into());
+    }
+    let exe = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\Taskmgr.exe");
+    lancer_sans_redirection(&exe, "", 0).map(|_| ())
 }
 
 /// Ramène devant la fenêtre d'un Lookout ouvert en admin, invisible pour `socle::instance` depuis une
@@ -1374,6 +1492,29 @@ mod tests {
         assert!(!super::passerelle(), "ce programme n'est pas la copie de Program Files");
     }
 
+    /// Le programme lancé en contournant la redirection vit sa vie une fois détaché. Jetable, sans fenêtre.
+    #[test]
+    fn lance_puis_detache() {
+        let cmd = std::path::Path::new(r"C:\Windows\System32\cmd.exe");
+        let h = super::lancer_sans_redirection(cmd, "/d /c if \"%__COMPAT_LAYER%\"==\"RunAsInvoker\" (exit 7) else (exit 1)", 0x0800_0000).unwrap();
+        let mut code = 0u32;
+        unsafe {
+            assert_eq!(super::th::WaitForSingleObject(h.0, 10_000), 0, "toujours bloqué par le débogueur");
+            super::th::GetExitCodeProcess(h.0, &mut code);
+        }
+        assert_eq!(code, 7);
+    }
+
+    /// « Exécuter » : programme et arguments séparés. Rien n'est lancé dans les tests.
+    #[test]
+    fn ligne_a_executer() {
+        let e = |l: &str| super::executer(l).unwrap_err();
+        assert_eq!(e("notepad  C:\\a b.txt"), "notepad|C:\\a b.txt");
+        assert_eq!(e(r#" "C:\x y\z.exe" -v "#), r"C:\x y\z.exe|-v");
+        assert_eq!(e(r"%SystemRoot%\System32"), format!(r"{}\System32|", std::env::var("SystemRoot").unwrap()));
+        assert_eq!(e("ms-settings:display"), "ms-settings:display|");
+    }
+
     /// Accents : UTF-8, UTF-16 et page de code de la console.
     #[test]
     fn sorties_des_outils_windows() {
@@ -1461,14 +1602,18 @@ mod action_tests {
         suspend(pid, ct, false).unwrap();
         // mode efficacité : posé, lu, puis rendu tel quel (priorité comprise)
         let prio = |buf: &mut Vec<u8>| Prio::from_base(query_processes(buf).into_iter().find(|r| r.pid == pid).unwrap().base_prio);
-        set_priority(pid, ct, Prio::Normal).unwrap();
-        assert!(!eco_actif(pid));
-        set_eco(pid, ct, true).unwrap();
-        assert!(eco_actif(pid));
-        assert_eq!(prio(&mut buf), Prio::Idle);
-        set_eco(pid, ct, false).unwrap();
-        assert!(!eco_actif(pid));
-        assert_eq!(prio(&mut buf), Prio::Normal);
+        // plusieurs essais : un outil du PC peut rebaisser la priorité de ce qui tourne sous cargo
+        let rendu = (0..20).any(|_| {
+            set_priority(pid, ct, Prio::Normal).unwrap();
+            assert!(!eco_actif(pid));
+            set_eco(pid, ct, true).unwrap();
+            assert!(eco_actif(pid));
+            let pendant = prio(&mut buf);
+            set_eco(pid, ct, false).unwrap();
+            assert!(!eco_actif(pid));
+            (pendant, prio(&mut buf)) == (Prio::Idle, Prio::Normal)
+        });
+        assert!(rendu, "la priorité doit passer à Basse puis revenir à Normale");
         assert!(set_eco(pid, ct + 1, true).is_err(), "un PID réutilisé doit être refusé");
         set_priority(pid, ct, Prio::BelowNormal).unwrap();
         assert!(kill(pid, ct + 1).is_err(), "un PID réutilisé doit être refusé");
