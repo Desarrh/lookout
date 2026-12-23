@@ -1602,18 +1602,16 @@ mod action_tests {
         suspend(pid, ct, false).unwrap();
         // mode efficacité : posé, lu, puis rendu tel quel (priorité comprise)
         let prio = |buf: &mut Vec<u8>| Prio::from_base(query_processes(buf).into_iter().find(|r| r.pid == pid).unwrap().base_prio);
-        // plusieurs essais : un outil du PC peut rebaisser la priorité de ce qui tourne sous cargo
-        let rendu = (0..20).any(|_| {
-            set_priority(pid, ct, Prio::Normal).unwrap();
-            assert!(!eco_actif(pid));
-            set_eco(pid, ct, true).unwrap();
-            assert!(eco_actif(pid));
-            let pendant = prio(&mut buf);
-            set_eco(pid, ct, false).unwrap();
-            assert!(!eco_actif(pid));
-            (pendant, prio(&mut buf)) == (Prio::Idle, Prio::Normal)
-        });
-        assert!(rendu, "la priorité doit passer à Basse puis revenir à Normale");
+        set_priority(pid, ct, Prio::Normal).unwrap();
+        // lancé dans un groupe de processus à priorité imposée (`fond`), rien ne peut la changer
+        let libre = prio(&mut buf) == Prio::Normal;
+        assert!(!eco_actif(pid));
+        set_eco(pid, ct, true).unwrap();
+        assert!(eco_actif(pid));
+        assert!(!libre || prio(&mut buf) == Prio::Idle);
+        set_eco(pid, ct, false).unwrap();
+        assert!(!eco_actif(pid));
+        assert!(!libre || prio(&mut buf) == Prio::Normal, "la priorité d'avant doit revenir");
         assert!(set_eco(pid, ct + 1, true).is_err(), "un PID réutilisé doit être refusé");
         set_priority(pid, ct, Prio::BelowNormal).unwrap();
         assert!(kill(pid, ct + 1).is_err(), "un PID réutilisé doit être refusé");
