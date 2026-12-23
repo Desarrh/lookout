@@ -59,7 +59,7 @@ Le Gestionnaire des tâches de Windows montre ce qui tourne, mais il ne dit pas 
 
 - **Langage** : Rust, édition 2024 (rustc 1.99). Crate `vigie` 0.2.3.
 - **Socle** :
-  - version : tag `v0.4.0` (thème Personnalisé, mémoire des fonds), features `ui`, `settings`, `crash`, `instance`, `testmode`, `habillage` (qui tire `images`, d'où `panic = "unwind"` depuis la v0.2.0 : une image de fond illisible est rattrapée au lieu d'arrêter Vigie) ;
+  - version : tag `v0.8.0` (réglages lus valeur par valeur, champs inconnus gardés, fichier abîmé copié en `.bad` ; messages coupés à la place disponible), features `ui`, `settings`, `crash`, `instance`, `testmode`, `habillage` (qui tire `images`, d'où `panic = "unwind"` depuis la v0.2.0 : une image de fond illisible est rattrapée au lieu d'arrêter Vigie) ;
   - polices : Segoe UI avec le vrai gras (`bold: true`) et Segoe UI Black (`install_display`) pour le chiffre principal du chasseur ; ni emoji ;
   - surcharge locale : `.cargo/config.toml` (non versionné) remplace le tag par `../socle`, mais seulement quand la copie locale a la même version que celle verrouillée dans `Cargo.lock`.
 - **Interface** : `egui` 0.37, `egui-winit` 0.37 (clipboard, links), `winit` 0.30.13.
