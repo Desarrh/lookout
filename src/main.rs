@@ -14,7 +14,7 @@ mod journal;
 mod origine;
 mod pdh;
 mod qol;
-mod reglages;
+
 mod relance;
 mod sampler;
 mod startup;
@@ -80,6 +80,8 @@ struct Runner {
     gfx: Option<Gfx>,
     app: Option<app::App>,
     settings: Option<app::Settings>,
+    /// réglages mal lus : à dire à l'ouverture
+    lecture: Option<String>,
     next_repaint: Option<Instant>,
     /// la première image est affichée : la nouvelle version (après mise à jour) est confirmée
     confirmee: bool,
@@ -263,6 +265,9 @@ impl ApplicationHandler<UserEvent> for Runner {
             if let Some(msg) = socle::crash::pending_toast(app::nom(), "Lookout") {
                 a.toast(msg, true);
             }
+            if let Some(msg) = self.lecture.take() {
+                a.toast(msg, true);
+            }
             self.app = Some(a);
         }
         if let Some(app) = self.app.as_mut() {
@@ -324,6 +329,9 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
             WindowEvent::Focused(f) => {
                 self.focus = f;
+                if f && let Some(app) = self.app.as_mut() && app.s.relire() {
+                    app.rows_dirty = true;
+                }
                 if resp.repaint {
                     gfx.window.request_redraw();
                 }
@@ -983,7 +991,7 @@ fn main() {
             let _ = p.send_event(UserEvent::Front);
         });
     }
-    let settings = app::Settings::load();
+    let (settings, lecture) = app::Settings::lire();
     init_langue(&settings.langue);
     // Copper : « Tout mettre à jour » demande la fermeture ; on enregistre et on quitte, sans question
     {
@@ -996,6 +1004,6 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = proxy.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), next_repaint: None, confirmee: false, focus: true, guet: None, devant: false, proxy: proxy_app };
+    let mut runner = Runner { ctx, gfx: None, app: None, settings: Some(settings), lecture, next_repaint: None, confirmee: false, focus: true, guet: None, devant: false, proxy: proxy_app };
     let _ = event_loop.run_app(&mut runner);
 }

@@ -133,9 +133,6 @@ pub struct Settings {
     pub par_appli: bool,
     /// programmes (noms d'exe) toujours mis en mode efficacité tant que Lookout tourne
     pub eco_regles: Vec<String>,
-    /// champs d'une version plus récente : gardés et réécrits tels quels
-    #[serde(flatten)]
-    pub inconnus: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -180,7 +177,7 @@ impl Default for Settings {
             ports_tous: false,
             par_appli: false,
             eco_regles: Vec::new(),
-            inconnus: Default::default(),
+
         }
     }
 }
@@ -229,12 +226,21 @@ impl Settings {
         Self::dir().map(|d| d.join("settings.json"))
     }
     pub fn load() -> Settings {
-        let mut s: Settings = Self::path().map(|p| crate::reglages::lire(&p)).unwrap_or_default();
+        Self::lire().0
+    }
+    /// Réglages, et ce qu'il faut dire si la lecture s'est mal passée (socle : rien n'est perdu, un
+    /// fichier abîmé est gardé à côté).
+    pub fn lire() -> (Settings, Option<String>) {
+        let (mut s, lecture): (Settings, _) = Self::path().map_or_else(|| (Settings::default(), socle::settings::Lecture::Absent), |p| socle::settings::lire_de(&p));
         // valeur d'office des versions précédentes : suit maintenant le dossier des applis
         if crate::qol::meme_dossier(&s.dev_root, crate::qol::RACINE_HABITUELLE) {
             s.dev_root = crate::qol::racine_projets();
         }
-        s
+        (s, lecture.message())
+    }
+    /// Modifiés à la main pendant que Lookout tourne : repris au retour sur la fenêtre.
+    pub fn relire(&mut self) -> bool {
+        Self::path().is_some_and(|p| socle::settings::relire_de(&p, self))
     }
     pub fn save(&self) {
         if let Some(p) = Self::path() {
@@ -1918,6 +1924,40 @@ pub fn pct(v: f32) -> String {
 /// Pourcentage sans décimale : « 23 % » en français, « 23% » en anglais.
 pub fn pct_int(v: f32) -> String {
     format!("{v:.0}{}", if socle::i18n::current() == "fr" { " %" } else { "%" })
+}
+
+#[cfg(test)]
+mod reglages_tests {
+    use super::{Col, Settings, View};
+
+    /// Réglages d'une version plus récente : vue et colonne inconnues, champ en plus. Seuls ceux-là
+    /// sautent, et rien ne disparaît du fichier.
+    #[test]
+    fn valeur_inconnue_ne_perd_rien_d_autre() {
+        let d = std::env::temp_dir().join(format!("lookout-reglages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("settings.json");
+        let mut s = Settings { whitelist: vec!["a.exe".into(), "b.exe".into()], eco_regles: vec!["c.exe".into()], par_appli: true, ..Default::default() };
+        s.game_peaks.insert("jeu.exe".into(), crate::qol::GamePeak { name: "Jeu".into(), peak: 5, ..Default::default() });
+        let mut v = serde_json::to_value(&s).unwrap();
+        v["view"] = "Galaxie".into();
+        v["cols"] = serde_json::json!(["Cpu", "Magie", "Mem"]);
+        v["alerte_ram"] = "beaucoup".into();
+        v["invente_en_2030"] = serde_json::json!({"x": 1});
+        std::fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+        let (l, dit): (Settings, _) = socle::settings::lire_de(&p);
+        assert_eq!((l.view, l.cols.clone(), l.alerte_ram), (View::Procs, vec![Col::Cpu, Col::Mem], 90));
+        assert_eq!((l.whitelist.len(), l.eco_regles.len(), l.par_appli, l.game_peaks["jeu.exe"].peak), (2, 1, true, 5));
+        assert!(dit.message().is_some());
+        socle::settings::save_to(&p, &l).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(v["invente_en_2030"]["x"], 1);
+        // coupé en plein milieu : gardé à côté
+        std::fs::write(&p, br#"{"whitelist": ["#).unwrap();
+        assert!(matches!(socle::settings::lire_de::<Settings>(&p).1, socle::settings::Lecture::Abime(c) if c.is_file()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 #[cfg(test)]
