@@ -1625,6 +1625,21 @@ mod action_tests {
     }
 }
 
+/// Attend qu'un processus de test ait pris cette mémoire (PC chargé : plus de quatre secondes) ; rend
+/// sa date de création.
+#[cfg(test)]
+fn attendre_memoire(pid: u32, octets: u64) -> i64 {
+    let t0 = std::time::Instant::now();
+    loop {
+        let r = query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == pid).unwrap();
+        if r.private_ws >= octets || t0.elapsed() > std::time::Duration::from_secs(40) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            return r.create_time;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 #[cfg(test)]
 mod trim_tests {
     #[test]
@@ -1632,11 +1647,10 @@ mod trim_tests {
         let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
         // un processus qui touche ~100 Mo puis attend
         let mut child = crate::jetable("powershell")
-            .args(["-NoProfile", "-Command", "$b = New-Object byte[] 100000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 20"])
+            .args(["-NoProfile", "-Command", "$b = New-Object byte[] 100000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 60"])
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        let ct = super::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == child.id()).unwrap().create_time;
+        let ct = super::attendre_memoire(child.id(), 95 << 20);
         let freed = super::trim(child.id(), ct).unwrap();
         eprintln!("libéré {} Mo", freed >> 20);
         let _ = super::kill(child.id(), ct);
@@ -1651,11 +1665,10 @@ mod reveil_tests {
     fn trim_then_prefetch() {
         let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
         let mut child = crate::jetable("powershell")
-            .args(["-NoProfile", "-Command", "$b = New-Object byte[] 100000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 20"])
+            .args(["-NoProfile", "-Command", "$b = New-Object byte[] 100000000; for($i=0;$i -lt $b.Length;$i+=4096){$b[$i]=1}; Start-Sleep 60"])
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        let ct = super::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == child.id()).unwrap().create_time;
+        let ct = super::attendre_memoire(child.id(), 95 << 20);
         let freed = super::trim(child.id(), ct).unwrap();
         let asked = super::prefetch(child.id(), ct).unwrap();
         eprintln!("veille {} Mo, préchargement demandé {} Mo", freed >> 20, asked >> 20);

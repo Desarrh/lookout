@@ -173,14 +173,29 @@ pub fn endormir(cibles: &[Cible]) -> (usize, u64, Vec<Rec>) {
 /// Renvoie ceux qui ont changé, et les erreurs.
 pub fn suspendre(keys: &[Key], on: bool) -> (Vec<Key>, Vec<String>) {
     let now = sys::suspended_now();
+    // au réveil, aussi ceux que Lookout vient de suspendre : PC chargé, Windows met un moment à les
+    // figer, et un réveil qui ne les voit pas encore figés les laisserait suspendus. Reprendre un
+    // processus qui tourne est sans effet.
+    let connus = if on { Default::default() } else { figes() };
     let (mut faits, mut errs) = (Vec::new(), Vec::new());
-    for k in keys.iter().filter(|k| now.contains(&(k.pid, k.ctime)) != on) {
+    for k in keys.iter().filter(|k| if on { !now.contains(&(k.pid, k.ctime)) } else { now.contains(&(k.pid, k.ctime)) || connus.contains(k) }) {
         match sys::suspend(k.pid, k.ctime, on) {
             Ok(()) => faits.push(*k),
             Err(e) => errs.push(e),
         }
     }
     noter_figes(&now, &faits, on);
+    // rendre la main une fois qu'ils sont vraiment figés : une deuxième demande ne s'empile pas
+    if on && !faits.is_empty() {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < std::time::Duration::from_secs(2) {
+            let la = sys::suspended_now();
+            if faits.iter().all(|k| la.contains(&(k.pid, k.ctime))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     (faits, errs)
 }
 
@@ -466,6 +481,37 @@ impl EtatJeu {
                 e.save();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reveil_rapide {
+    use super::*;
+
+    /// Réveillé sans attendre que Windows l'ait figé : il ne doit jamais rester suspendu.
+    #[test]
+    fn reveil_juste_apres_la_suspension() {
+        let _verrou = crate::TEST_PROCESSUS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join("vigie-test-data");
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("VIGIE_DATA_DIR", &dir) };
+        let mut child = crate::jetable("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let ctime = sys::query_processes(&mut Vec::new()).into_iter().find(|r| r.pid == child.id()).unwrap().create_time;
+        let k = Key { pid: child.id(), ctime };
+        // noté par Lookout, mais pas encore vu figé
+        noter_figes(&Default::default(), &[k], true);
+        assert_eq!(suspendre(&[k], false).0, [k], "le réveil doit viser ce que Lookout a suspendu");
+        assert!(!figes().contains(&k));
+        for _ in 0..5 {
+            assert_eq!(suspendre(&[k], true).0, [k]);
+            assert!(sys::suspended_now().contains(&(k.pid, k.ctime)), "figé avant de rendre la main");
+            assert!(suspendre(&[k], true).0.is_empty(), "une deuxième demande ne s'empile pas");
+            assert_eq!(reveil(&[k]), 1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!sys::suspended_now().contains(&(k.pid, k.ctime)));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
