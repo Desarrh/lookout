@@ -80,6 +80,7 @@ Le Gestionnaire des tâches de Windows montre ce qui tourne, mais il ne dit pas 
 - **Programmes externes**, seulement à la demande : `docker.exe` (si Docker Desktop tourne), `wsl.exe` (`--shutdown`, `--terminate docker-desktop`), `powercfg.exe` (seulement pour recréer un plan « Performances élevées » masqué).
 - **Windows** : développé et utilisé sur Windows 11 (build 26100). Les appels `ntdll` non documentés existent depuis Windows 8.1, mais ils ne sont validés que sur cette machine. En cas d'échec, Vigie se dégrade sans planter : colonne vide, mémoire en veille masquée, toast d'erreur.
 - **Build** : `cargo build --release` en priorité basse. Profil : `lto = "thin"`, `codegen-units = 4`, `strip`, `panic = "unwind"`. `build.rs` intègre l'icône, les métadonnées et la ressource `VigieCli` (§5).
+- **Exe à livrer** : sans le nom d'utilisateur Windows, que Rust laisse sinon dans l'exe : `RUSTFLAGS="--remap-path-prefix=%USERPROFILE%\.cargo=cargo --remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=<dossier des applis>=copper"`, puis `cargo build --release --locked` sans le `[patch]` local.
 - **Exe** : `target\release\vigie.exe`, copié dans `dist\Vigie.exe`. Si l'exe est ouvert, il est renommé `Vigie.ancien-HHMMSS.exe` et supprimé à l'installation suivante, une fois libre.
 
 ### Alternatives considérées
@@ -275,6 +276,8 @@ Objectifs de DIRECTION.md §2 :
 | Fenêtre réduite, CPU 30 s (v0.2.1) | 31 ms | 16 ms, aucune image dessinée |
 
 **v0.3.0 (socle v0.3.0, rien de personnalisé)**, même méthode, machine chargée à ~90 % par d'autres applis : première image 147 ms contre 201 ms (8 essais alternés, bruit de ±150 ms) ; CPU au repos 1 062 à 1 188 ms / 30 s contre 1 047 à 1 281 ms (0.2.4, mêmes essais) ; RAM privée 39,3 à 39,9 Mo contre 38,5 à 39,5 Mo ; exe 11,0 Mo (+0,4 Mo).
+
+**0.11.2 contre 0.10.1**, même essai, 670 à 681 processus, machine à 100 % (meilleur temps de 200 à 400 tours) : projets 1,00 → 0,07 ms par mesure ; image de la vue Démarrage 3,85 → 0,13 ms (33 entrées) ; image de la liste 0,33 → 0,20 ms ; table UDP évitée hors volet : 0,25 ms par mesure.
 
 **Vague 3 (pas encore publiée) contre v0.9.4**, deux exemplaires de chaque en même temps, ~445 processus, machine à 100 % : CPU au repos fenêtre ouverte 1 984 à 2 000 ms / 40 s contre 2 094 à 2 281 ; RAM privée 38,8 à 39,0 Mo contre 38,8 à 39,1 ; réduite 125 à 141 ms / 40 s contre 125, 15,3 Mo contre 15,3. Mémoire vidéo pendant un plein écran : +0,4 ms par mesure de 10 s. Exe 13,0 Mo contre 12,6.
 
