@@ -1,25 +1,27 @@
-# Lookout pour assistants IA et scripts
+# Lookout for AI assistants and scripts
 
-Trois questions, une ligne JSON en réponse. Pas de fenêtre, pas d’admin, **lecture seule** : rien n’est fermé ni modifié.
+[Français](agents.fr.md)
+
+Three questions, one line of JSON each. No window, no admin rights, **read-only**: nothing is closed or changed.
 
 ```
-Lookout.exe --port 5173 --json            qui écoute sur ce port ?
-Lookout.exe --pourquoi 1234 --json        d’où vient ce processus ?
-Lookout.exe --qui-utilise "C:\x" --json   qui bloque ce fichier ou ce dossier ?
+Lookout.exe --port 5173 --json            who listens on this port?
+Lookout.exe --pourquoi 1234 --json        where does this process come from?
+Lookout.exe --qui-utilise "C:\x" --json   who is using this file or folder?
 ```
 
-Depuis PowerShell, ajouter `| Out-String` : Lookout est une appli à fenêtre, le terminal ne l’attend pas et n’affiche rien sans cela.
+In PowerShell, add `| Out-String`: Lookout is a windowed app, so without it the terminal does not wait and shows nothing.
 
-| Code | Sens |
+| Code | Meaning |
 |---|---|
-| 0 | trouvé |
-| 1 | rien : port libre, processus disparu, fichier utilisé par personne |
-| 2 | demande invalide (`erreur` dit pourquoi) |
-| 3 | rien trouvé, mais la recherche est incomplète |
+| 0 | found |
+| 1 | nothing: free port, process gone, file used by nobody |
+| 2 | invalid request (`erreur` says why) |
+| 3 | nothing found, but the search was incomplete |
 
-## Ce que dit la réponse
+## What the answer says
 
-Un processus est toujours décrit de la même façon :
+Option names and JSON keys are French. A process is always described the same way:
 
 ```json
 {"pid":1234,"nom":"node.exe","exe":"C:\\…\\node.exe","commande":"node …\\vite.js","ram_mo":186,"age_s":5400,"suspendu":false,
@@ -29,24 +31,14 @@ Un processus est toujours décrit de la même façon :
  "prudence":null}
 ```
 
-- `source` : `service`, `tache_planifiee`, `demarrage`, `terminal`, `editeur`, `agent_ia`, `docker`, `application`, `bureau`, `parent_disparu` ou `windows`.
-- `prudence` : s’il n’est pas `null`, **ne pas arrêter ce processus** sans l’accord de l’utilisateur ; le texte dit pourquoi.
-- `toutes_interfaces` : `true` quand le serveur écoute sur 0.0.0.0 ou `::`, donc visible depuis le réseau si le pare-feu le permet.
-- `null` veut dire « inconnu » : Windows refuse de lire certains processus sans admin.
-- Les secrets évidents de la ligne de commande (`--token`, `--password`, mot de passe dans une adresse) sont remplacés par `***`.
+- `source` (what started it): `service`, `tache_planifiee` (scheduled task), `demarrage` (Windows startup), `terminal`, `editeur` (editor), `agent_ia` (AI agent), `docker`, `application`, `bureau` (desktop), `parent_disparu` (parent gone) or `windows`.
+- `prudence` (caution): if it is not `null`, **do not stop this process** without asking the user; the text says why.
+- `toutes_interfaces`: `true` when the server listens on 0.0.0.0 or `::`, so it is visible from the network if the firewall allows it.
+- `null` means "unknown": Windows refuses to let some processes be read without admin rights.
+- Obvious secrets in the command line (`--token`, `--password`, a password in an address) are replaced with `***`.
 
-Enveloppes :
+Envelopes:
 
-- `--port` : `{"v":1,"port":5173,"libre":false,"tcp":[…],"udp":[…]}`
-- `--pourquoi` : `{"v":1,"existe":true,"processus":{…}}`
-- `--qui-utilise` : `{"v":1,"chemin":"…","dossier":true,"fichiers_examines":812,"complet":true,"processus":[…],"ms":340}`. Chaque processus a en plus `raisons` : `fichier ouvert`, `dossier de travail`. Un dossier est limité à 5 000 fichiers et environ 5 secondes ; au-delà, `complet` vaut `false`.
-
-## English
-
-Three questions, one line of JSON each. No window, no admin rights, **read-only**.
-
-- `--port <n>`: who is listening on this port.
-- `--pourquoi <pid>` (“why”): what started this process, its parents, working folder, project, git branch and dev tool.
-- `--qui-utilise <path>` (“who is using”): which processes hold a file or folder. Folders are capped at 5,000 files and about 5 seconds; `complet` is `false` when the search was cut short.
-
-Exit codes: 0 found, 1 nothing, 2 invalid request, 3 nothing found but the search was incomplete. If `prudence` is not `null`, do not stop that process without asking the user. In PowerShell, add `| Out-String` so the terminal waits for the answer.
+- `--port`: `{"v":1,"port":5173,"libre":false,"tcp":[…],"udp":[…]}` (`libre` = free)
+- `--pourquoi`: `{"v":1,"existe":true,"processus":{…}}`
+- `--qui-utilise`: `{"v":1,"chemin":"…","dossier":true,"fichiers_examines":812,"complet":true,"processus":[…],"ms":340}`. Each process also has `raisons` (reasons): `fichier ouvert` (open file), `dossier de travail` (working folder). A folder is limited to 5,000 files and about 5 seconds; beyond that, `complet` is `false`.
