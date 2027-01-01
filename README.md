@@ -8,6 +8,8 @@
 
 <p align="center">Part of <a href="https://github.com/Desarrh/copper">Copper</a>, a set of small Windows apps · <a href="https://github.com/Desarrh/copper/blob/main/docs/vigie.md">Lookout page with screenshots</a></p>
 
+<p align="center"><img src="docs/capture.png" width="800" alt="Lookout"><br><sub>Wallpaper: David Revoy, CC BY 4.0, peppercarrot.com</sub></p>
+
 <p align="center">Gestionnaire de tâches Windows ultra léger, en Rust, avec un <b>chasseur de RAM fantôme</b> intégré.<br>
 Habillage du socle : thème sombre, clair ou comme Windows, fond d'image et verre réglables (rendu sur le processeur).</p>
 
